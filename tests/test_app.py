@@ -71,6 +71,13 @@ class DesktopSettingsTests(unittest.TestCase):
         pref.write_text('{"start_server": true, "apply": true, "auto_update": false}')
         self.assertEqual(app.preferences(pref), (app.Actions(enabled=True), False))
 
+    def test_older_profiles_never_opt_in_to_lock(self):
+        pref = self.root / "desktop.json"
+        previous = app.Actions().as_dict()
+        del previous["lock_if_blocked"]
+        pref.write_text(json.dumps({"apply": True, "actions": previous}))
+        self.assertEqual(app.preferences(pref), (app.Actions(enabled=True), False))
+
     def test_actions_roundtrip_and_auto_update_keeps_the_saved_plan(self):
         gui = app.App.__new__(app.App)
         gui.pref_path = self.root / "desktop.json"
@@ -84,6 +91,7 @@ class DesktopSettingsTests(unittest.TestCase):
             targets=(("display1", "editor-window", True),),
             fallback=False,
             notify=False,
+            lock_if_blocked=True,
         )
         gui.connect = Mock()
         gui.persist(gui.actions)
@@ -110,6 +118,8 @@ class DesktopSettingsTests(unittest.TestCase):
                     {"notify": "gap"},
                     {"notify": ["unknown"]},
                     {"fallback": "yes"},
+                    {"lock_if_blocked": 1},
+                    {"lock_if_blocked": "false"},
                     {"space": True},
                     {"space": 0},
                     {"enabled": True},
@@ -258,8 +268,24 @@ class ActionMenuTests(unittest.TestCase):
         try:
             gui.tabs.select(gui.behavior)
             gui.prefs["apply"].set(True)
+            if sys.platform == "win32":
+                self.assertFalse(gui.lock_if_blocked.get())
+                self.assertTrue(gui.lock_check.instate(["!disabled"]))
+                gui.lock_check.invoke()
+                self.assertTrue(gui.draft().lock_if_blocked)
+                gui.screen.current(list(app.SCREENS).index("none"))
+                gui.edited()
+                self.assertTrue(gui.lock_check.instate(["disabled"]))
+                self.assertEqual(len(gui.test_buttons), 2)
+            else:
+                self.assertFalse(hasattr(gui, "lock_check"))
+                self.assertEqual(len(gui.test_buttons), 1)
             gui.screen.current(list(app.SCREENS).index("windows"))
             gui.edited()
+            if sys.platform == "win32":
+                gui.fallback_check.invoke()
+                self.assertFalse(gui.fallback.get())
+                self.assertTrue(gui.lock_check.instate(["!disabled"]))
             wait_until(lambda: gui.apps_loaded)
             for i, (_, w, full, _) in enumerate(gui.rows):
                 w.current(i + 1)
@@ -273,6 +299,9 @@ class ActionMenuTests(unittest.TestCase):
             targets = (("m0", "w0", True), ("m1", "w1", False), ("m2", "w2", True))
             self.assertEqual(react.call_args.kwargs["targets"], targets)
             self.assertTrue(react.call_args.kwargs["test"])
+            self.assertEqual(
+                react.call_args.kwargs["lock_if_blocked"], sys.platform == "win32"
+            )
             self.assertFalse(gui.actions.enabled)
             gui.save_actions()
             self.assertEqual(gui.actions.targets, targets)
@@ -294,11 +323,68 @@ class ActionMenuTests(unittest.TestCase):
             wait_until(lambda: gui.apps_loaded)
             self.assertEqual(gui.actions.targets, targets)
             self.assertIn("다시 선택", gui.rows[2][1].get())
+            if sys.platform == "win32":
+                self.assertTrue(gui.lock_if_blocked.get())
             with self.assertRaises(ValueError):
                 gui.draft()
             react.assert_called_once()
         finally:
             gui.close()
+
+
+class DelayedTestTests(unittest.TestCase):
+    def setUp(self):
+        self.enterContext(patch.object(app, "sys", SimpleNamespace(platform="win32")))
+        self.confirm = self.enterContext(
+            patch.object(app.messagebox, "askokcancel", return_value=True)
+        )
+        self.react = self.enterContext(
+            patch.object(app.desktop, "react", return_value=())
+        )
+        gui = self.gui = app.App.__new__(app.App)
+        gui.testing = gui.closing = gui.installing = False
+        gui.receiver = gui.test_timer = None
+        gui.test_buttons = [Mock(), Mock()]
+        gui.action_note = Mock()
+        gui.root = Mock()
+        gui.jobs = Mock()
+        gui.jobs.submit.side_effect = lambda operation, done, fail: done(
+            asyncio.run(operation)
+        )
+        gui.draft = Mock(return_value=app.Actions(lock_if_blocked=True))
+
+    def test_countdown_prevents_duplicate_tests_and_uses_preview(self):
+        gui = self.gui
+        gui.test(delay=5)
+        self.assertIn("5초", self.confirm.call_args.args[1])
+        self.assertIn("잠금 안 함", self.confirm.call_args.args[1])
+        for button in gui.test_buttons:
+            button.configure.assert_called_once_with(state="disabled")
+        gui.test()
+        self.confirm.assert_called_once()
+        for remaining in range(5, 0, -1):
+            self.react.assert_not_called()
+            self.assertIn(
+                f"{remaining}초", gui.action_note.config.call_args.kwargs["text"]
+            )
+            delay, callback, value = gui.root.after.call_args.args
+            self.assertEqual(delay, 1000)
+            callback(value)
+        self.react.assert_called_once()
+        self.assertTrue(self.react.call_args.kwargs["test"])
+        self.assertTrue(self.react.call_args.kwargs["lock_if_blocked"])
+        self.assertIsNone(gui.test_timer)
+        self.assertFalse(gui.testing)
+        for button in gui.test_buttons:
+            button.configure.assert_called_with(state="normal")
+
+    def test_countdown_cancelled_on_exit(self):
+        gui = self.gui
+        gui.test(delay=5)
+        gui.close()
+        gui.root.after_cancel.assert_called_once_with(gui.root.after.return_value)
+        gui.jobs.submit.assert_not_called()
+        self.react.assert_not_called()
 
 
 class UIThreadTests(unittest.TestCase):
@@ -318,6 +404,22 @@ class UIThreadTests(unittest.TestCase):
 
 
 class StateObserverTests(unittest.IsolatedAsyncioTestCase):
+    @patch("doorwatch.desktop.react", return_value=())
+    async def test_lock_requires_windows_red_and_screen_action(self, react):
+        opted_in = app.Actions(enabled=True, fallback=False, lock_if_blocked=True)
+        with patch.object(app, "sys", SimpleNamespace(platform="win32")):
+            for event in ("gap", "person", "armed", "disarmed", "offline"):
+                await opted_in.run(event, 1)
+                self.assertEqual(
+                    react.call_args.kwargs["lock_if_blocked"],
+                    event in ("person", "gap"),
+                )
+            await app.Actions(True, "none", lock_if_blocked=True).run("person", 1)
+            self.assertFalse(react.call_args.kwargs["lock_if_blocked"])
+        with patch.object(app, "sys", SimpleNamespace(platform="darwin")):
+            await opted_in.run("person", 1)
+            self.assertFalse(react.call_args.kwargs["lock_if_blocked"])
+
     @patch("doorwatch.desktop.react", return_value=())
     async def test_switch_notify_focus_and_preview_are_independent(self, react):
         policy = app.Actions(True, "windows", True, 7, (("monitor", "editor", True),))

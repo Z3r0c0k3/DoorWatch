@@ -4,7 +4,7 @@ import threading
 import unittest
 from unittest.mock import Mock, patch
 
-from doorwatch import desktop
+from doorwatch import desktop, focus_windows
 
 
 class DesktopTests(unittest.TestCase):
@@ -12,11 +12,12 @@ class DesktopTests(unittest.TestCase):
     def test_focus_only_and_disabled_actions(self):
         with patch.object(desktop, "_platform_apps") as module:
             app = module.return_value
+            app.foreground_fullscreen.return_value = None
             app.present.return_value = []
             desktop.react(
                 "gap", screen="windows", targets=(("m", "editor", True),), notify=False
             )
-            app.present.assert_called_once_with([("m", "editor", True)])
+            app.present.assert_called_once_with([("m", "editor", True)], warnings=[])
             desktop.react("door", screen="none", notify=False)
             desktop.react("offline", screen="windows", notify=False)
             desktop.react("armed", screen="windows", notify=False)
@@ -68,6 +69,9 @@ class DesktopTests(unittest.TestCase):
                 self.assertEqual(self.toasts.Toast.return_value.text_fields, [expected])
 
     def setUp(self):
+        self.detect = self.enterContext(
+            patch.object(focus_windows, "foreground_fullscreen", return_value=None)
+        )
         self.run = self.enterContext(patch.object(subprocess, "run"))
         self.com = Mock()
         self.client = Mock()
@@ -83,6 +87,78 @@ class DesktopTests(unittest.TestCase):
                 },
             )
         )
+
+    @patch.object(sys, "platform", "win32")
+    def test_exclusive_fullscreen_yields_then_target_is_presented_without_shell(self):
+        blocker = self.detect.return_value = Mock()
+        blocker.covering.side_effect = [True, False]
+        blocker.failure.return_value = None
+        targets = (("game", "picked", True),)
+        with patch.object(
+            focus_windows, "present", side_effect=[["retry"], []]
+        ) as present:
+            issues = desktop.react(
+                "gap",
+                screen="windows",
+                targets=targets,
+                fallback=True,
+                lock_if_blocked=True,
+            )
+        self.assertFalse(issues)
+        self.detect.assert_called_once_with(targets)
+        self.assertEqual(blocker.minimize.call_count, 2)
+        self.assertEqual(present.call_count, 2)
+        blocker.failure.assert_called_once_with(True, False)
+        self.client.Dispatch.assert_not_called()
+
+    @patch.object(sys, "platform", "win32")
+    def test_remaining_game_warns_even_on_test_and_retries_after_shell(self):
+        blocker = self.detect.return_value = Mock()
+        blocker.covering.return_value = True
+        blocker.failure.return_value = "테스트 경고"
+        with patch.object(focus_windows, "present", return_value=[]) as present:
+            issues = desktop.react(
+                "gap",
+                screen="windows",
+                targets=(("m", "k", True),),
+                fallback=True,
+                lock_if_blocked=True,
+                test=True,
+            )
+        self.assertEqual(issues, ("테스트 경고",))
+        blocker.failure.assert_called_once_with(True, True)
+        self.client.Dispatch.return_value.MinimizeAll.assert_called_once()
+        self.assertEqual(present.call_count, 3)
+        self.assertIn("경고", self.toasts.Toast.return_value.text_fields[0])
+
+    @patch.object(sys, "platform", "win32")
+    def test_stale_window_only_retries_after_shell_never_locks(self):
+        with patch.object(
+            focus_windows, "present", return_value=["창 닫힘"]
+        ) as present:
+            issues = desktop.react(
+                "gap",
+                screen="windows",
+                targets=(("m", "k", True),),
+                fallback=True,
+                lock_if_blocked=True,
+                notify=False,
+            )
+        self.assertIn("창 닫힘", issues[0])
+        self.assertEqual(present.call_count, 2)
+        self.client.Dispatch.return_value.MinimizeAll.assert_called_once()
+        self.toasts.WindowsToaster.assert_not_called()
+
+    @patch.object(sys, "platform", "win32")
+    def test_fullscreen_checked_even_on_shell_failure_outside_window_mode(self):
+        blocker = self.detect.return_value = Mock()
+        blocker.covering.return_value = False
+        blocker.failure.return_value = "알림만"
+        self.client.Dispatch.return_value.MinimizeAll.side_effect = OSError()
+        issues = desktop.react("person", notify=False)
+        self.assertIn("알림만", issues[0])
+        blocker.failure.assert_called_once_with(False, False)
+        self.toasts.WindowsToaster.assert_not_called()
 
     @patch.object(sys, "platform", "win32")
     def test_windows_repeat_only_minimizes(self):

@@ -35,7 +35,9 @@ class WindowsFocusTests(unittest.TestCase):
                     WS_EX_TOOLWINDOW=1,
                     WS_EX_NOACTIVATE=2,
                     SW_RESTORE=9,
+                    SW_MINIMIZE=6,
                     SW_MAXIMIZE=3,
+                    GA_ROOT=2,
                     HWND_TOP=0,
                     SWP_ASYNCWINDOWPOS=16384,
                     SWP_NOOWNERZORDER=512,
@@ -112,6 +114,96 @@ class WindowsFocusTests(unittest.TestCase):
         windows.focus_app(EDITOR)
         self.gui.SetForegroundWindow.assert_not_called()
         self.dll.user32.ShowWindowAsync.assert_not_called()
+
+    def test_focus_denial_after_async_position_may_be_transient(self):
+        self.gui.GetForegroundWindow.side_effect = [17, 17, 10]
+        self.gui.SetForegroundWindow.side_effect = OSError()
+        windows._activate(10)
+        self.gui.SetForegroundWindow.assert_called_once_with(10)
+
+    def full_display(self):
+        full = (-1920, 0, 0, 1080)
+        work = (-1920, 0, 0, 1040)
+        self.gui.GetForegroundWindow.return_value = 22
+        self.gui.WindowFromPoint.return_value = 22
+        self.gui.GetClassName.return_value = "Fullscreen"
+        self.enterContext(patch.object(windows, "_frame", return_value=(full, full)))
+        self.enterContext(
+            patch.object(windows, "_displays", return_value={"game": (full, work)})
+        )
+        return full, work
+
+    def test_only_minimize_unselected_foreground_on_the_requested_display(self):
+        self.full_display()
+        self.assertIsNone(
+            windows.foreground_fullscreen([("elsewhere", "editor", True)])
+        )
+        self.assertIsNone(
+            windows.foreground_fullscreen([("game", "win:-22:111:22", True)])
+        )
+        blocker = windows.foreground_fullscreen([("game", "editor", True)])
+        self.gui.GetForegroundWindow.return_value = 12
+        blocker.minimize()
+        self.dll.user32.ShowWindowAsync.assert_not_called()
+        self.gui.GetForegroundWindow.return_value = 22
+        blocker.minimize()
+        handle, command = self.dll.user32.ShowWindowAsync.call_args.args
+        self.assertEqual((handle.value, command), (22, 6))
+        self.gui.GetClassName.return_value = "WorkerW"
+        self.assertIsNone(windows.foreground_fullscreen(()))
+
+    def test_lock_only_with_opt_in_outside_tests_for_continued_obstruction(self):
+        self.full_display()
+        blocker = windows.foreground_fullscreen(())
+        self.assertIn("전체화면", blocker.failure(False, False))
+        self.assertIn("테스트", blocker.failure(True, True))
+        self.gui.WindowFromPoint.side_effect = [22, 22, 10]
+        self.assertIsNone(blocker.failure(True, False))
+        self.gui.WindowFromPoint.side_effect = None
+        self.gui.IsIconic.return_value = True
+        self.assertIsNone(blocker.failure(True, False))
+        self.gui.IsIconic.return_value = False
+        lock = self.dll.user32.LockWorkStation
+        lock.assert_not_called()
+        self.assertIn("잠금을 요청", blocker.failure(True, False))
+        lock.assert_called_once_with()
+        lock.return_value = 0
+        self.assertIn("실패", blocker.failure(True, False))
+
+    def test_reused_handle_and_vanished_monitor_cannot_lock(self):
+        self.full_display()
+        blocker = windows.foreground_fullscreen(())
+        self.process.GetWindowThreadProcessId.side_effect = lambda _: (1, 888)
+        self.assertIsNone(blocker.failure(True, False))
+        self.process.GetWindowThreadProcessId.side_effect = lambda _: (1, -22)
+        with patch.object(windows, "_displays", return_value={}):
+            self.assertIsNone(blocker.failure(True, False))
+        self.dll.user32.LockWorkStation.assert_not_called()
+
+    def test_minimized_to_maximized_requires_second_restore(self):
+        full, work = self.full_display()
+        self.gui.IsIconic.side_effect = [True, False]
+        self.gui.GetWindowPlacement.side_effect = [(0, 3), (0, 1)]
+        with patch.object(windows, "_activate"):
+            windows._place(10, -10, (full, work), True)
+        self.assertEqual(
+            [c.args[1] for c in self.dll.user32.ShowWindowAsync.call_args_list], [9, 9]
+        )
+
+    def test_work_area_only_is_a_warning_not_a_reason_to_minimize_again(self):
+        _, work = self.full_display()
+        self.gui.GetWindowPlacement.return_value = (0, 1)
+        self.gui.WindowFromPoint.return_value = 10
+        with (
+            patch.object(windows, "_frame", return_value=(work, work)),
+            patch.object(windows, "_activate"),
+            patch.object(windows, "_live", return_value=[("k", EDITOR, -10, 10)]),
+        ):
+            warnings = []
+            self.assertEqual(
+                windows.present([("game", "k", True)], warnings=warnings), []
+            )
+            self.assertIn("작업 표시줄", warnings[0])
 
     def test_two_identical_tabs_same_process_and_reused_pid(self):
         self.handles = [10, 11]

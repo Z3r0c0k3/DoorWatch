@@ -50,11 +50,12 @@ class Actions:
     space: int | None = None
     targets: tuple[tuple[str, str, bool], ...] = ()
     fallback: bool = True
+    lock_if_blocked: bool = False
 
     def __post_init__(self):
         if any(
             type(flag) is not bool
-            for flag in (self.enabled, self.notify, self.fallback)
+            for flag in (self.enabled, self.notify, self.fallback, self.lock_if_blocked)
         ):
             raise ValueError("프로토콜 설정을 확인하세요.")
         if self.space is not None and (
@@ -87,6 +88,7 @@ class Actions:
             "space": self.space,
             "targets": self.targets,
             "fallback": self.fallback,
+            "lock_if_blocked": self.lock_if_blocked,
         }
 
     async def run(self, event, default_space, owner_name=None, *, test=False):
@@ -108,6 +110,9 @@ class Actions:
             screen=screen,
             targets=self.targets,
             fallback=self.fallback,
+            lock_if_blocked=(
+                sys.platform == "win32" and screen != "none" and self.lock_if_blocked
+            ),
             notify=self.notify,
             owner_name=owner_name,
             test=test,
@@ -553,6 +558,8 @@ class App:
         label = SCREENS[plan.screen]
         if plan.screen == "windows":
             label += f"  {len(plan.targets)}개"
+        if sys.platform == "win32" and plan.screen != "none" and plan.lock_if_blocked:
+            label += "  ·  전체화면이 남으면 잠금"
         notify = "알림 켜짐" if plan.notify else "알림 꺼짐"
         self.action_summary.config(
             text=f"Code Red  →  {label}    ·    {notify}", fg=MINT
@@ -561,6 +568,7 @@ class App:
     def actions_page(self):
         page = self.behavior
         self.dirty = self.testing = self.apps_loaded = False
+        self.test_timer = None
         self.line(page, "Code Red 프로토콜", TEXT, 15, True)
         self.line(
             page,
@@ -621,6 +629,17 @@ class App:
             command=self.edited,
         )
         self.fallback_check.pack(side="left")
+        if sys.platform == "win32":
+            self.lock_if_blocked = tk.BooleanVar(
+                self.root, value=self.actions.lock_if_blocked
+            )
+            self.lock_check = ttk.Checkbutton(
+                self.row(page, 10),
+                text="최소화 후에도 기존 전체화면이 남으면 PC 잠금 (끄면 경고만)",
+                variable=self.lock_if_blocked,
+                command=self.edited,
+            )
+            self.lock_check.pack(side="left")
         if sys.platform == "darwin":
             self.label(row, "데스크탑 번호").pack(side="left", padx=(15, 6))
             spaces = ttk.Combobox(
@@ -635,8 +654,13 @@ class App:
         row = self.row(page, 8)
         self.button(row, "설정 저장", self.save_actions, primary=True)
         self.test_button = self.button(row, "테스트", self.test)
+        self.test_buttons = [self.test_button]
+        if sys.platform == "win32":
+            self.test_buttons.append(
+                self.button(row, "5초 후 테스트", lambda: self.test(delay=5))
+            )
         self.action_note = self.label(row, "저장 후 다음 경보부터 적용됩니다.")
-        self.action_note.config(wraplength=320)
+        self.action_note.config(wraplength=216 if sys.platform == "win32" else 320)
         self.action_note.pack(side="left", padx=(4, 0), fill="x", expand=True)
         self.configure_rows()
         self.tabs.bind("<<NotebookTabChanged>>", self.open_actions, add="+")
@@ -651,6 +675,10 @@ class App:
             window.configure(state="readonly" if active else "disabled")
             check.configure(state="normal" if active else "disabled")
         self.fallback_check.configure(state="normal" if active else "disabled")
+        if sys.platform == "win32":
+            self.lock_check.configure(
+                state="disabled" if self.selected_screen() == "none" else "normal"
+            )
         if active:
             self.open_actions()
 
@@ -753,6 +781,7 @@ class App:
             int(self.space.get()) if sys.platform == "darwin" else None,
             targets,
             self.fallback.get(),
+            lock_if_blocked=sys.platform == "win32" and self.lock_if_blocked.get(),
         )
 
     def save_actions(self):
@@ -777,8 +806,8 @@ class App:
             fg=MINT if draft.enabled else GOLD,
         )
 
-    def test(self):
-        if self.testing:
+    def test(self, delay=0):
+        if self.testing or self.closing:
             return
         try:
             draft = self.draft()
@@ -795,19 +824,27 @@ class App:
                 steps.append("실패 시 " + SCREENS["switch"])
         if draft.notify:
             steps.append("시스템 알림")
+        prompt = (
+            f"{delay}초 후에 실행할까요?\n확인을 누른 뒤 게임을 맨 앞으로 가져오세요."
+            if delay
+            else "이 PC에서 지금 실행할까요?"
+        )
+        if sys.platform == "win32":
+            steps.append("테스트에서는 PC 잠금 안 함")
         if not messagebox.askokcancel(
             "Code Red 테스트",
-            f"이 PC에서 지금 실행할까요?\n\n{' · '.join(steps)}\n\n다른 기기와 경계 모드에는 영향이 없습니다.",
+            f"{prompt}\n\n{' · '.join(steps)}\n\n다른 기기와 경계 모드에는 영향이 없습니다.",
             parent=self.root,
         ):
             return
         self.testing = True
-        self.test_button.configure(state="disabled")
-        self.action_note.config(text="테스트 실행 중…", fg=MUTED)
+        for button in self.test_buttons:
+            button.configure(state="disabled")
 
         def finish(issues):
             self.testing = False
-            self.test_button.configure(state="normal")
+            for button in self.test_buttons:
+                button.configure(state="normal")
             self.action_note.config(
                 text=" · ".join(issues)
                 if issues
@@ -815,9 +852,22 @@ class App:
                 fg=GOLD if issues else MINT,
             )
 
-        self.jobs.submit(
-            draft.run("person", 1, test=True), finish, lambda msg: finish([msg])
-        )
+        def countdown(remaining):
+            if self.closing:
+                return
+            if remaining:
+                self.action_note.config(
+                    text=f"{remaining}초 후 테스트  ·  게임으로 전환하세요.", fg=GOLD
+                )
+                self.test_timer = self.root.after(1000, countdown, remaining - 1)
+                return
+            self.test_timer = None
+            self.action_note.config(text="테스트 실행 중…", fg=MUTED)
+            self.jobs.submit(
+                draft.run("person", 1, test=True), finish, lambda msg: finish([msg])
+            )
+
+        countdown(delay)
 
     def render(self, state):
         self.state = state
@@ -1163,6 +1213,7 @@ class App:
         for timer in (
             getattr(self, "poll_timer", None),
             getattr(self, "auto_timer", None),
+            getattr(self, "test_timer", None),
         ):
             if timer:
                 self.root.after_cancel(timer)

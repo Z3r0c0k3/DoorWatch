@@ -76,21 +76,58 @@ def window_catalog():
     return apps.monitors(), apps.windows()
 
 
-def _show(screen, space, targets, fallback):
-    if screen == "switch":
-        _switch(space)
-        return None
-    try:
-        issues = _platform_apps().present(list(targets))
-    except Exception as exc:  # noqa: BLE001 - a native failure still needs the configured fallback
-        logger.warning("App activation failed (%s)", type(exc).__name__)
-        issues = ["창 배치에 실패했습니다. 실행 상태와 권한을 확인하세요."]
-    if not issues:
-        return None
-    if fallback:
-        _switch(space)
-        return "창 배치 실패로 대체 동작을 요청했습니다. 창을 다시 지정하세요."
-    return " · ".join(issues)
+def _show(screen, space, targets, fallback, lock_if_blocked=False, test=False):
+    windows = sys.platform == "win32"
+    apps = _platform_apps()
+    blocker = None
+    if windows:
+        blocker = apps.foreground_fullscreen(targets if screen == "windows" else ())
+        if blocker:
+            blocker.minimize()
+
+    warnings = []
+
+    def place():
+        warnings.clear()
+        try:
+            if windows:
+                return apps.present(list(targets), warnings=warnings)
+            return apps.present(list(targets))
+        except Exception as exc:  # noqa: BLE001 - still apply the chosen fallback
+            logger.warning("App activation failed (%s)", type(exc).__name__)
+            return ["창 배치에 실패했습니다. 실행 상태와 권한을 확인하세요."]
+
+    issues = place() if screen == "windows" else []
+    if blocker and blocker.covering():
+        # Exclusive fullscreen can take a moment to release the display.
+        blocker.minimize()
+        if screen == "windows":
+            issues = place()
+            if not issues and blocker.covering():
+                issues = ["전체화면 창에 가려졌습니다."]
+    if screen == "switch" or (issues and fallback):
+        try:
+            _switch(space)
+        except Exception:  # Still check the actual obstruction below.
+            if not blocker:
+                raise
+            issues.append("전체 최소화 요청 실패")
+        else:
+            if screen == "windows":
+                if windows:
+                    # MinimizeAll also hides any successful placements. Restore
+                    # the selected targets even when another target is stale.
+                    issues = place()
+                    if issues:
+                        issues.append("전체 최소화 후 재배치 실패")
+                else:
+                    issues.append("대체 데스크탑 이동을 요청했습니다.")
+
+    if blocker:
+        failure = blocker.failure(lock_if_blocked, test)
+        if failure:
+            issues.insert(0, failure)
+    return " · ".join(issues + warnings) or None
 
 
 def react(
@@ -101,6 +138,7 @@ def react(
     screen: str = "switch",
     targets: tuple[tuple[str, str, bool], ...] = (),
     fallback: bool = False,
+    lock_if_blocked: bool = False,
     notify: bool = True,
     test: bool = False,
 ) -> tuple[str, ...]:
@@ -128,14 +166,27 @@ def react(
     with ThreadPoolExecutor(max_workers=2) as pool:
         actions = {}
         if switch:
-            actions["화면 전환"] = pool.submit(_show, screen, space, targets, fallback)
+            actions["화면 전환"] = pool.submit(
+                _show, screen, space, targets, fallback, lock_if_blocked is True, test
+            )
         if notify:
             actions["시스템 알림"] = pool.submit(_notify, message)
-        for name, action in actions.items():
+        # Both jobs are already running. Finish the initial toast first so
+        # that a warning can't be overwritten by the original alert.
+        for name, action in reversed(actions.items()):
             try:
                 warning = action.result()
                 if warning:
                     errors.append(warning)
+                    if notify and name == "화면 전환" and sys.platform == "win32":
+                        try:
+                            _notify(
+                                ("[동작 테스트] " if test else "[DoorWatch] ") + warning
+                            )
+                        except Exception as exc:  # noqa: BLE001
+                            logger.warning(
+                                "Protocol warning toast failed (%s)", type(exc).__name__
+                            )
             except Exception as exc:  # noqa: BLE001 - isolate COM, toast and AppleScript errors
                 logger.error("%s failed (%s)", name, type(exc).__name__)
                 errors.append(f"{name} 실패")

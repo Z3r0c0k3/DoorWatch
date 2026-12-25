@@ -6,6 +6,7 @@ import os
 import time
 from contextlib import contextmanager
 from ctypes import wintypes
+from dataclasses import dataclass
 
 
 def _image(pid):
@@ -108,16 +109,16 @@ def _activate(hwnd):
             ctypes.windll.user32.ShowWindowAsync(
                 ctypes.c_void_p(hwnd), win32con.SW_RESTORE
             )
-        if gui.GetForegroundWindow() != hwnd:
-            try:
-                gui.SetForegroundWindow(hwnd)
-            except (gui.error, OSError):
-                if not restoring:
-                    raise
-        # Restoration and foreground activation can both complete asynchronously.
-        for _ in range(20):
+        # SWP_ASYNCWINDOWPOS may still be queued when Windows first denies focus.
+        # Wait for the real outcome and allow one retry after the transition.
+        for attempt in range(20):
             if gui.GetForegroundWindow() == hwnd and not gui.IsIconic(hwnd):
                 return
+            if attempt in (0, 9):
+                try:
+                    gui.SetForegroundWindow(hwnd)
+                except (gui.error, OSError):
+                    pass
             time.sleep(0.015)
     except (gui.error, OSError):
         pass
@@ -222,6 +223,114 @@ def _frame(hwnd):
     return outer, outer
 
 
+def _covers(frame, rect):
+    return (
+        frame[0] <= rect[0] + 2
+        and frame[1] <= rect[1] + 2
+        and frame[2] >= rect[2] - 2
+        and frame[3] >= rect[3] - 2
+    )
+
+
+def _visible_at_center(hwnd, rect):
+    import win32con as con
+    import win32gui as gui
+
+    x, y, r, b = rect
+    top = gui.WindowFromPoint(((x + r) // 2, (y + b) // 2))
+    return top == hwnd or bool(top and gui.GetAncestor(top, con.GA_ROOT) == hwnd)
+
+
+@dataclass(frozen=True)
+class Fullscreen:
+    """Only operate on the original foreground window, on its original display."""
+
+    hwnd: int
+    pid: int
+    display: str
+
+    def covering(self):
+        import win32gui as gui
+        import win32process
+
+        try:
+            if (
+                win32process.GetWindowThreadProcessId(self.hwnd)[1] != self.pid
+                or not gui.IsWindowVisible(self.hwnd)
+                or gui.IsIconic(self.hwnd)
+                or _cloaked(self.hwnd)
+            ):
+                return False
+            with _physical_pixels():
+                bounds = _displays().get(self.display)
+                return bool(
+                    bounds
+                    and _covers(_frame(self.hwnd)[1], bounds[0])
+                    and _visible_at_center(self.hwnd, bounds[0])
+                )
+        except (gui.error, OSError):
+            # A closed window or an inaccessible desktop is not proof of failure.
+            return False
+
+    def minimize(self):
+        import win32con as con
+        import win32gui as gui
+
+        if self.covering() and gui.GetForegroundWindow() == self.hwnd:
+            # Standard window manager request. Never send keystrokes to a game.
+            ctypes.windll.user32.ShowWindowAsync(
+                ctypes.c_void_p(self.hwnd), con.SW_MINIMIZE
+            )
+            for _ in range(12):
+                if gui.GetForegroundWindow() != self.hwnd or gui.IsIconic(self.hwnd):
+                    break
+                time.sleep(0.015)
+
+    def failure(self, lock, test):
+        # Confirm persistent obstruction after the last asynchronous request.
+        for _ in range(3):
+            time.sleep(0.08)
+            if not self.covering():
+                return None
+        if lock and test:
+            return "전체화면이 남아 있습니다. 실제 경보에서는 PC 잠금을 요청합니다. 테스트에서는 잠그지 않습니다."
+        if lock:
+            if ctypes.windll.user32.LockWorkStation():
+                return "전체화면이 남아 있어 Windows에 PC 잠금을 요청했습니다."
+            return "전체화면이 남아 있고 PC 잠금 요청도 실패했습니다."
+        return "전체화면이 남아 있습니다. 전체 화면 창 모드를 사용해 보세요."
+
+
+def foreground_fullscreen(targets):
+    import win32gui as gui
+    import win32process
+
+    try:
+        hwnd = gui.GetForegroundWindow()
+        if not hwnd or gui.GetClassName(hwnd) in {
+            "Progman",
+            "WorkerW",
+            "Shell_TrayWnd",
+            "Shell_SecondaryTrayWnd",
+        }:
+            return None
+        _, pid = win32process.GetWindowThreadProcessId(hwnd)
+        if pid == os.getpid() or any(
+            key.startswith(f"win:{pid}:") and key.endswith(f":{hwnd}")
+            for _, key, _ in targets
+        ):
+            return None
+        selected = {display for display, _, _ in targets}
+        with _physical_pixels():
+            frame = _frame(hwnd)[1]
+            for display, (rect, _) in _displays().items():
+                if (not selected or display in selected) and _covers(frame, rect):
+                    return Fullscreen(hwnd, pid, display)
+    except (gui.error, OSError):
+        pass
+    return None
+
+
 def _place(hwnd, pid, display, fullscreen):
     import win32con as con
     import win32gui as gui
@@ -229,58 +338,73 @@ def _place(hwnd, pid, display, fullscreen):
 
     if win32process.GetWindowThreadProcessId(hwnd)[1] != pid:
         raise RuntimeError
-    if gui.IsIconic(hwnd) or gui.GetWindowPlacement(hwnd)[1] == con.SW_MAXIMIZE:
-        ctypes.windll.user32.ShowWindowAsync(ctypes.c_void_p(hwnd), con.SW_RESTORE)
-        for _ in range(20):
-            if (
-                not gui.IsIconic(hwnd)
-                and gui.GetWindowPlacement(hwnd)[1] != con.SW_MAXIMIZE
-            ):
-                break
-            time.sleep(0.01)
-        else:
-            raise RuntimeError
-    left, top, right, bottom = display[0 if fullscreen else 1]
+    # A minimized window may restore to maximized, then need a second restore
+    # before Windows will honor SetWindowPos.
+    def maximized(handle):
+        return gui.GetWindowPlacement(handle)[1] == con.SW_MAXIMIZE
+
+    for pending in (gui.IsIconic, maximized):
+        if pending(hwnd):
+            ctypes.windll.user32.ShowWindowAsync(ctypes.c_void_p(hwnd), con.SW_RESTORE)
+            for _ in range(30):
+                if not pending(hwnd):
+                    break
+                time.sleep(0.01)
+            else:
+                raise RuntimeError("창 복원 실패")
+    rect, work = display
+    left, top, right, bottom = rect if fullscreen else work
     outer, visible = _frame(hwnd)
-    width, height = right - left, bottom - top
-    if fullscreen:
-        # Fit the visible frame without changing window styles or sending F11.
-        x, y = left - (visible[0] - outer[0]), top - (visible[1] - outer[1])
-        width += (visible[0] - outer[0]) + (outer[2] - visible[2])
-        height += (visible[1] - outer[1]) + (outer[3] - visible[3])
-    else:
-        width = min(width, outer[2] - outer[0])
-        height = min(height, outer[3] - outer[1])
-        x = max(left, min(outer[0], right - width))
-        y = max(top, min(outer[1], bottom - height))
-
-    gui.SetWindowPos(
-        hwnd,
-        con.HWND_TOP,
-        x,
-        y,
-        width,
-        height,
-        con.SWP_NOOWNERZORDER | con.SWP_ASYNCWINDOWPOS | con.SWP_SHOWWINDOW,
-    )
-    _activate(hwnd)
-    for _ in range(20):
-        _, (x1, y1, x2, y2) = _frame(hwnd)
+    for attempt in range(2 if fullscreen else 1):
+        width, height = right - left, bottom - top
         if fullscreen:
-            if (
-                x1 <= left + 2
-                and y1 <= top + 2
-                and x2 >= right - 2
-                and y2 >= bottom - 2
-            ):
-                return
-        elif left <= (x1 + x2) // 2 < right and top <= (y1 + y2) // 2 < bottom:
-            return
-        time.sleep(0.01)
-    raise RuntimeError
+            # The invisible resize border can change after a mixed-DPI move.
+            x, y = left - (visible[0] - outer[0]), top - (visible[1] - outer[1])
+            width += (visible[0] - outer[0]) + (outer[2] - visible[2])
+            height += (visible[1] - outer[1]) + (outer[3] - visible[3])
+        else:
+            width = min(width, outer[2] - outer[0])
+            height = min(height, outer[3] - outer[1])
+            x = max(left, min(outer[0], right - width))
+            y = max(top, min(outer[1], bottom - height))
+
+        gui.SetWindowPos(
+            hwnd,
+            con.HWND_TOP,
+            x,
+            y,
+            width,
+            height,
+            con.SWP_NOOWNERZORDER | con.SWP_ASYNCWINDOWPOS | con.SWP_SHOWWINDOW,
+        )
+        try:
+            _activate(hwnd)
+        except RuntimeError:
+            # Foreground keyboard focus can be denied even when the selected
+            # window is already visible above the other windows.
+            if gui.IsIconic(hwnd) or not _visible_at_center(hwnd, _frame(hwnd)[1]):
+                raise RuntimeError("지정 창을 앞으로 가져오지 못했습니다.") from None
+        for _ in range(20):
+            outer, visible = _frame(hwnd)
+            if fullscreen:
+                if _covers(visible, rect):
+                    return None
+            else:
+                x1, y1, x2, y2 = visible
+                if left <= (x1 + x2) // 2 < right and top <= (y1 + y2) // 2 < bottom:
+                    return None
+            time.sleep(0.01)
+        if (
+            fullscreen
+            and attempt
+            and _covers(visible, work)
+            and _visible_at_center(hwnd, work)
+        ):
+            return "작업 표시줄을 제외한 영역에 배치했습니다."
+    raise RuntimeError("지정한 화면 크기에 맞출 수 없습니다.")
 
 
-def present(targets: list[tuple[str, str, bool]]) -> list[str]:
+def present(targets: list[tuple[str, str, bool]], *, warnings=None) -> list[str]:
     import win32gui as gui
 
     if (
@@ -303,8 +427,14 @@ def present(targets: list[tuple[str, str, bool]]) -> list[str]:
                     errors.append(f"{label} · 모니터와 창을 다시 선택하세요.")
                     continue
                 try:
-                    _place(*current[window], displays[display], full)
-                except (gui.error, OSError, RuntimeError):
+                    note = _place(*current[window], displays[display], full)
+                    if warnings is not None and note:
+                        warnings.append(f"{label} · {note}")
+                except RuntimeError as exc:
+                    errors.append(
+                        f"{label} · {str(exc) or '지정 창을 다시 확인하세요.'}"
+                    )
+                except (gui.error, OSError):
                     errors.append(f"{label} · Windows 창 전환 또는 크기 조절 실패")
     except (gui.error, OSError, RuntimeError):
         return ["Windows의 모니터와 창 목록을 확인하세요."]
