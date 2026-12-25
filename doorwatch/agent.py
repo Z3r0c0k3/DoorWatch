@@ -102,7 +102,12 @@ class Receiver:
             reason = data.get("reason", "person")  # Older servers omit this field.
             if reason not in ("person", "door", "gap"):
                 raise ValueError("알 수 없는 경보 원인입니다.")
-            if visit != self.last_visit and data.get("armed", True) is True:
+            if (
+                reason != "door"
+                and data.get("code", "red") == "red"
+                and visit != self.last_visit
+                and data.get("armed", True) is True
+            ):
                 self.last_visit = visit
                 action = reason
         elif status == "offline" and self.previous != status:

@@ -11,12 +11,20 @@ _OPEN = np.ones((3, 3), np.uint8)
 _LIGHT_WINDOW = (131, 131)
 
 
-def _gap_mask(polygon):
+def _gap_mask(polygon, *, overlap=None, shift=(0, 0)):
     outline = np.rint(np.asarray(polygon) * SIZE).astype(np.int32)
     x, y, w, h = cv2.boundingRect(outline)
     region = np.s_[y : y + h, x : x + w]
     mask = np.zeros((h, w), np.uint8)
     cv2.fillPoly(mask, [outline], 255, offset=(-x, -y))
+    if overlap is not None:
+        # A moving panel can cover part of the original band. Its edge
+        # must not masquerade as a new object peeking through the opening.
+        visible = np.zeros_like(mask)
+        other = np.rint(np.asarray(overlap) * SIZE).astype(np.int32)
+        dx, dy = shift
+        cv2.fillPoly(visible, [other], 255, offset=(-x - dx, -y - dy))
+        mask &= visible
     weight = (mask > 0).astype(np.float32)
     count = cv2.boxFilter(weight, -1, _LIGHT_WINDOW, normalize=False)
     return region, mask, weight, np.maximum(count, 1)
@@ -78,16 +86,22 @@ def _movement(old, new, panel_shift):
     return min(abs(moving), abs(moving - fixed)), fixed
 
 
-def _object_area(gray, reference, monochrome, band):
+def _object_area(gray, reference, monochrome, band, *, moving=False):
     # Remove slowly varying light *within the visible band only*. A single
     # global offset misses the light gradient from a door opening to the left.
     region, mask, weight, count = band
     delta = cv2.subtract(gray[region], reference[region], dtype=cv2.CV_32F)
     local = cv2.boxFilter(delta * weight, -1, _LIGHT_WINDOW, normalize=False) / count
     diff = cv2.convertScaleAbs(delta - local)
-    changed = cv2.bitwise_and(
-        cv2.compare(diff, 12 if monochrome else 16, cv2.CMP_GE), mask
-    )
+    threshold = 12 if monochrome else 16
+    changed = cv2.bitwise_and(cv2.compare(diff, threshold, cv2.CMP_GE), mask)
+    if moving and cv2.countNonZero(changed):
+        # During a swing, a disappearing object or newly visible blank
+        # background should not escalate the door's own motion to Red.
+        values = gray[region].astype(np.float32)
+        average = cv2.boxFilter(values * weight, -1, _LIGHT_WINDOW, normalize=False)
+        contrast = cv2.convertScaleAbs(values - average / count)
+        changed &= cv2.compare(contrast, threshold, cv2.CMP_GE)
     changed = cv2.morphologyEx(changed, cv2.MORPH_OPEN, _OPEN)
     if not cv2.countNonZero(changed):
         return 0
@@ -168,9 +182,9 @@ class GapMotion:
         self.displacement = max(dx, dy)
         # A small translation of the entire camera also shifts the two fixed
         # edges. Realign before comparing the narrow, high-contrast opening.
-        if jamb or sill:
-            tx = round(jamb or 0)
-            ty = round((sill or 0) - 0.20 * tx)
+        tx = round(jamb or 0)
+        ty = round((sill or 0) - 0.20 * tx)
+        if tx or ty:
             gray = cv2.warpAffine(
                 gray,
                 np.float32([[1, 0, -tx], [0, 1, -ty]]),
@@ -179,10 +193,15 @@ class GapMotion:
                 borderMode=cv2.BORDER_REPLICATE,
             )
 
-        self.area = _object_area(gray, ref.gray, monochrome, self._band)
         if self.displacement >= self.motion_pixels:
+            if panel is not None:
+                overlap = _gap_mask(self.gap_polygon, overlap=panel.gap, shift=(tx, ty))
+                self.area = _object_area(
+                    gray, ref.gray, monochrome, overlap, moving=True
+                )
             self._anchor(current, panel)
-            return "door"
+            return "gap" if self.area >= self.gap_area else "door"
+        self.area = _object_area(gray, ref.gray, monochrome, self._band)
         # A head can hide an edge. Test the old opening before declaring
         # tracking lost. Do not leave a stale mask after a large excursion.
         self._lost = self._lost + 1 if panel is None else 0

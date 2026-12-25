@@ -23,6 +23,14 @@ def snapshot(event, armed=True, source="auto"):
 
 
 class ReceiverTests(unittest.TestCase):
+    def test_only_red_runs_protocol_even_on_legacy_server(self):
+        receiver = Receiver(False)
+        event = dict(snapshot(None), status="person", event_id="one", reason="door")
+        self.assertIsNone(receiver.update(event))
+        self.assertIsNone(receiver.update(dict(event, reason="gap", code="yellow")))
+        self.assertEqual(receiver.update(dict(event, reason="gap", code="red")), "gap")
+        self.assertIsNone(receiver.update(dict(event, reason="person", code="red")))
+
     def test_automatic_banner_only_once_after_connection_baseline(self):
         receiver = Receiver(False)
         self.assertIsNone(receiver.mode_update(snapshot("old")))
@@ -92,7 +100,7 @@ class AgentTests(unittest.IsolatedAsyncioTestCase):
             ws = web.WebSocketResponse()
             await ws.prepare(request)
             await ws.receive_json()
-            door = dict(snapshot("old"), status="person", event_id="1", reason="door")
+            door = dict(snapshot("old"), status="person", event_id="1", reason="person")
             away = dict(door, mode_event_id="away", armed=False, event_id="2")
             for state in (
                 door,
@@ -110,7 +118,7 @@ class AgentTests(unittest.IsolatedAsyncioTestCase):
         async def action(event, name):
             nonlocal enabled
             observed.append((event, name, enabled))
-            if event == "door":
+            if event == "person":
                 enabled = True  # Changing the policy must not replay this visit.
             if event == "offline":
                 done.set()
@@ -128,7 +136,7 @@ class AgentTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(
             observed,
             [
-                ("door", None, False),
+                ("person", None, False),
                 ("gap", None, True),
                 ("disarmed", "테스트", True),
                 ("armed", "테스트", True),

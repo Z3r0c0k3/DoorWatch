@@ -47,6 +47,10 @@ def main():
     )
     front = commands.add_parser("front-pair", help="토스 프론트 연결 설정")
     front.add_argument("--host", help="토스 프론트에서 접속할 서버 주소")
+    password = commands.add_parser(
+        "password", help="PC·브라우저·프론트 공통 비밀번호 설정"
+    )
+    password.add_argument("--host", help="최초 설정 시 사용할 서버의 사설 IPv4")
     agent = commands.add_parser("agent", help="PC 알림 수신 · 기본값은 미리보기")
     agent.add_argument("--demo", action="store_true", help="로컬 데모 서버에 연결")
     agent.add_argument(
@@ -62,6 +66,11 @@ def main():
         print(
             "server.toml과 agent.toml을 생성했습니다. server.toml에 RTSP 내부 주소를 넣으세요."
         )
+        return
+    if args.command == "password":
+        from .access import set_password
+
+        set_password(args.host)
         return
     if args.command == "front-pair":
         from .pairing import pair_front
@@ -134,7 +143,7 @@ def main():
         download_model(MODEL)  # Existing weights are verified locally before binding.
         if server.layout == "door_gap":
             log.info(
-                "즉시 전환 · 문 이동 %gpx 또는 문틈 변화 %dpx²",
+                "Code Yellow · 문 이동 %gpx / Code Red · 문틈 변화 %dpx²",
                 server.motion_pixels,
                 server.gap_area,
             )

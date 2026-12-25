@@ -1,15 +1,12 @@
-"""Private GitHub releases. Verify the signed manifest before trusting any asset."""
+"""Public GitHub releases. Verify the signed manifest before trusting any asset."""
 
 import hashlib
 import http.client
 import io
 import json
-import os
 import platform
 import re
-import shutil
 import ssl
-import subprocess
 import sys
 import tempfile
 from dataclasses import dataclass
@@ -25,86 +22,7 @@ from .version import VERSION
 
 REPOSITORY = "Z3r0c0k3/DoorWatch"
 API = f"https://api.github.com/repos/{REPOSITORY}/releases"
-SERVICE = "DoorWatch.GitHub"
 MAX_ZIP = 512 * 1024 * 1024
-
-
-def credential_store():
-    # Use only the OS vault, never a third-party plaintext keyring fallback.
-    if sys.platform == "win32":
-        from keyring.backends.Windows import WinVaultKeyring
-
-        return WinVaultKeyring()
-    if sys.platform == "darwin":
-        from keyring.backends.macOS import Keyring
-
-        return Keyring()
-    raise RuntimeError("이 플랫폼에서는 앱 업데이트를 지원하지 않습니다.")
-
-
-def _valid(token):
-    return isinstance(token, str) and bool(
-        re.fullmatch(r"[A-Za-z0-9_-]{16,512}", token)
-    )
-
-
-def save_token(token: str):
-    token = token.strip()
-    if token and not _valid(token):
-        raise ValueError("GitHub 토큰 형식을 확인하세요.")
-    try:
-        store = credential_store()
-        if token:
-            store.set_password(SERVICE, REPOSITORY, token)
-        elif store.get_password(SERVICE, REPOSITORY):
-            store.delete_password(SERVICE, REPOSITORY)
-    except Exception:  # noqa: BLE001 - vault errors may contain confidential details
-        raise RuntimeError("운영체제 자격 증명 저장소를 사용할 수 없습니다.") from None
-
-
-def _token():
-    try:
-        value = credential_store().get_password(SERVICE, REPOSITORY)
-    except Exception:  # noqa: BLE001 - the native vault may be unavailable
-        value = None
-    if _valid(value):
-        return value
-    # A user who has already signed in with gh need not create another token.
-    gh = shutil.which("gh")
-    if sys.platform == "darwin" and not gh:
-        gh = next(
-            (
-                p
-                for p in ("/opt/homebrew/bin/gh", "/usr/local/bin/gh")
-                if Path(p).is_file()
-            ),
-            None,
-        )
-    if gh:
-        try:
-            result = subprocess.run(
-                [gh, "auth", "token", "--hostname", "github.com"],
-                capture_output=True,
-                timeout=10,
-                check=False,
-                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-                env=dict(os.environ, GH_PROMPT_DISABLED="1"),
-            )
-            token = result.stdout.decode("ascii").strip()
-            if result.returncode == 0 and _valid(token):
-                return token
-        except (OSError, subprocess.SubprocessError, UnicodeError):
-            pass
-    raise ValueError(
-        "GitHub CLI에 로그인하거나 DoorWatch 저장소 읽기 토큰을 등록하세요."
-    )
-
-
-def has_token() -> bool:
-    try:
-        return bool(_token())
-    except ValueError:
-        return False
 
 
 def platform_id():
@@ -115,8 +33,8 @@ def platform_id():
     raise ValueError("이 프로세서용 DoorWatch 업데이트가 없습니다.")
 
 
-def _get(url, token, output, limit, *, binary=False):
-    """Stream bounded data. Never forward credentials to the download host."""
+def _get(url, output, limit, *, binary=False):
+    """Stream bounded data. Public asset requests do not use credentials."""
     headers = {
         "User-Agent": f"DoorWatch/{VERSION}",
         "Accept": "application/octet-stream"
@@ -138,10 +56,6 @@ def _get(url, token, output, limit, *, binary=False):
             )
         ):
             raise ValueError("허용되지 않은 업데이트 주소입니다.")
-        if hop == 0:
-            headers["Authorization"] = "Bearer " + token
-        else:
-            headers.pop("Authorization", None)
         conn = http.client.HTTPSConnection(host, timeout=30, context=context)
         try:
             conn.request(
@@ -155,7 +69,7 @@ def _get(url, token, output, limit, *, binary=False):
                 continue
             if response.status in (401, 403, 404):
                 raise ValueError(
-                    "릴리스를 찾을 수 없습니다. GitHub 로그인과 저장소 읽기 권한을 확인하세요."
+                    "공개 릴리스에 접근할 수 없습니다. 잠시 후 다시 확인하세요."
                 )
             if response.status != 200:
                 raise ValueError(f"업데이트 서버 오류 (HTTP {response.status})")
@@ -175,9 +89,9 @@ def _get(url, token, output, limit, *, binary=False):
     raise ValueError("업데이트 요청이 너무 많이 이동했습니다.")
 
 
-def _read(url, token, limit, binary=True):
+def _read(url, limit, binary=True):
     out = io.BytesIO()
-    _get(url, token, out, limit, binary=binary)
+    _get(url, out, limit, binary=binary)
     return out.getvalue()
 
 
@@ -233,9 +147,8 @@ def _manifest(raw, signature, tag, assets, target):
 
 
 def check_update() -> Release | None:
-    token = _token()
     target = platform_id()
-    raw = _read(API + "/latest", token, 1024 * 1024, False)
+    raw = _read(API + "/latest", 1024 * 1024, False)
     try:
         release = json.loads(raw)
         if release["draft"] or release["prerelease"]:
@@ -253,8 +166,8 @@ def check_update() -> Release | None:
         signature_url = file_url("update.json.sig")
     except (ValueError, TypeError, KeyError):
         raise ValueError("릴리스 구성 파일을 확인할 수 없습니다.") from None
-    manifest = _read(manifest_url, token, 16 * 1024)
-    signature = _read(signature_url, token, 64)
+    manifest = _read(manifest_url, 16 * 1024)
+    signature = _read(signature_url, 64)
     return _manifest(manifest, signature, tag, assets, target)
 
 
@@ -267,14 +180,12 @@ def install_update(release: Release):
         )
     if _number(release.version) <= _number(VERSION):
         raise ValueError("현재 버전보다 새로운 버전만 설치할 수 있습니다.")
-    token = _token()
     try:
         with tempfile.TemporaryDirectory(prefix="DoorWatch-") as tmp:
             archive = Path(tmp) / "update.zip"
             with archive.open("wb") as file:
                 count = _get(
                     f"{API}/assets/{release.asset_id}",
-                    token,
                     file,
                     release.size,
                     binary=True,

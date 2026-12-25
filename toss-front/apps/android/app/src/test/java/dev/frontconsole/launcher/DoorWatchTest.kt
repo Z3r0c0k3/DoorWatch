@@ -66,4 +66,35 @@ class DoorWatchTest {
         assertEquals(1, doorWatchSlot(original + shortcuts.take(3))?.width)
         assertNull(doorWatchSlot(original + shortcuts))
     }
+
+    @Test fun matchesServerCodesAndKeepsWarningsOutOfRedAlerts() {
+        fun snapshot(status: String, code: String?, reason: String? = null, armed: Boolean = true) =
+            DoorWatchStatus.parse(JSONObject().put("type", "state").put("mode", "auto")
+                .put("status", status).put("armed", armed).put("code", code).put("reason", reason))
+        val green = snapshot("clear", "green")
+        val yellow = snapshot("clear", "yellow", "door")
+        val red = snapshot("person", "red", "gap")
+        val black = snapshot("offline", "black")
+        val idle = snapshot("clear", "idle", armed = false)
+        assertEquals(DoorWatchCode.GREEN, green.code)
+        assertEquals(DoorWatchCode.YELLOW, yellow.code)
+        assertEquals(DoorWatchCode.RED, red.code)
+        assertEquals(DoorWatchCode.BLACK, black.code)
+        assertEquals(DoorWatchCode.IDLE, idle.code)
+        assertEquals(DoorWatchCode.YELLOW, snapshot("person", null, "door").code)
+        assertEquals(DoorWatchCode.RED, snapshot("person", null, "person").code)
+        assertEquals(DoorWatchCode.BLACK, snapshot("starting", null).code)
+        assertTrue(red.alarm)
+        for (state in listOf(green, yellow, black, idle, red.copy(armed = false))) assertFalse(state.alarm)
+        assertTrue(yellow.notice(green, green.code)!!.contains("Code Yellow"))
+        assertNull(yellow.notice(yellow, yellow.code))
+        assertNull(red.notice(yellow, yellow.code))
+        assertTrue(black.notice(red, red.code)!!.contains("Code Black"))
+        assertTrue(green.notice(null, black.code)!!.contains("Code Green"))
+        assertNull(green.notice(null, null))
+    }
+
+    @Test fun invalidModeIsRejectedBeforeNetworkAccess() {
+        assertThrows(IllegalArgumentException::class.java) { DoorWatchClient.parse(code).setMode("other") }
+    }
 }

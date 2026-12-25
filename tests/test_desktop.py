@@ -12,12 +12,15 @@ class DesktopTests(unittest.TestCase):
     def test_focus_only_and_disabled_actions(self):
         with patch.object(desktop, "_platform_apps") as module:
             app = module.return_value
-            desktop.react("gap", screen="focus", app_id="editor", notify=False)
-            app.focus_app.assert_called_once_with("editor")
+            app.present.return_value = []
+            desktop.react(
+                "gap", screen="windows", targets=(("m", "editor", True),), notify=False
+            )
+            app.present.assert_called_once_with([("m", "editor", True)])
             desktop.react("door", screen="none", notify=False)
-            desktop.react("offline", screen="focus", notify=False)
-            desktop.react("armed", screen="focus", notify=False)
-            self.assertEqual(app.focus_app.call_count, 1)
+            desktop.react("offline", screen="windows", notify=False)
+            desktop.react("armed", screen="windows", notify=False)
+            self.assertEqual(app.present.call_count, 1)
         self.client.Dispatch.assert_not_called()
         self.toasts.WindowsToaster.assert_not_called()
         desktop.react("person", screen="none", test=True)
@@ -32,10 +35,14 @@ class DesktopTests(unittest.TestCase):
             patch.object(desktop, "_notify", return_value=None) as notify,
             self.assertLogs(desktop.logger, "WARNING"),
         ):
-            module.return_value.focus_app.side_effect = RuntimeError("private")
+            module.return_value.present.side_effect = RuntimeError("private")
             for fallback in (False, True):
                 issues = desktop.react(
-                    "door", 4, screen="focus", app_id="com.example", fallback=fallback
+                    "gap",
+                    4,
+                    screen="windows",
+                    targets=(("m", "w", False),),
+                    fallback=fallback,
                 )
                 self.assertTrue(issues)
                 self.assertNotIn("private", str(issues))
@@ -46,14 +53,17 @@ class DesktopTests(unittest.TestCase):
     @patch.object(sys, "platform", "win32")
     def test_motion_switches_and_uses_specific_local_notification(self):
         for event, expected in [
-            ("door", "문이 움직였습니다."),
-            ("gap", "문틈에 변화가 감지되었습니다."),
+            ("door", "[Code Yellow] 문이 움직였습니다."),
+            ("gap", "[Code Red] 문틈에 변화가 감지되었습니다."),
         ]:
             with self.subTest(event=event):
                 self.client.reset_mock()
                 self.toasts.reset_mock()
                 desktop.react(event)
-                self.client.Dispatch.return_value.MinimizeAll.assert_called_once()
+                self.assertEqual(
+                    self.client.Dispatch.return_value.MinimizeAll.call_count,
+                    int(event == "gap"),
+                )
                 self.toasts.WindowsToaster.return_value.show_toast.assert_called_once()
                 self.assertEqual(self.toasts.Toast.return_value.text_fields, [expected])
 

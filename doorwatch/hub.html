@@ -4,25 +4,33 @@
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="referrer" content="no-referrer">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cpath d='M4 27V14a12 12 0 0 1 24 0v13H17V10l-7 3v14z' fill='none' stroke='%2356e3ba' stroke-width='3' stroke-linejoin='round'/%3E%3C/svg%3E">
-<title>Doorwatch · 방문</title>
+<title>DoorWatch · 방문</title>
 <style>
   * { box-sizing:border-box }
   [hidden] { display:none !important }
   body {
-    margin:0; --bg:#0c161b; --light:#143533; --accent:#56e3ba;
+    margin:0; --bg:#0c161b; --light:#143533; --accent:#27D393;
     --ink:#f6faf9; --sub:#adc0c3; --rule:#afcacf36; --on-accent:#08231c;
     color:var(--ink); background:var(--bg);
     font:500 16px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI","Malgun Gothic",sans-serif;
     font-variant-numeric:tabular-nums; word-break:keep-all; color-scheme:dark;
   }
-  body[data-state="person"] {
-    --bg:#a6122b; --light:#f03840; --accent:#fff; --sub:#fff2ee;
-    --rule:#ffffff5c; --on-accent:#9d1426;
+  body[data-code="yellow"] {
+    --bg:#201b0f; --light:#51421b; --accent:#FFCF43;
+    --sub:#f7e7bf; --on-accent:#261c00;
   }
-  body[data-state="offline"], body[data-state="lost"] {
-    --bg:#1c1814; --light:#47301f; --accent:#ffbb63; --sub:#d8c7ac; --on-accent:#261402;
+  body[data-code="red"] {
+    --bg:#6b1022; --light:#E33E52; --accent:#fff; --sub:#fff2ee;
+    --rule:#ffffff5c; --on-accent:#811225;
   }
-  body[data-state="starting"], body[data-state="connecting"], body[data-state="login"] {
+  body[data-code="black"] {
+    --bg:#090C12; --light:#202734; --accent:#fff;
+    --sub:#cbd1dc; --on-accent:#090C12;
+  }
+  body[data-code="idle"] {
+    --bg:#121a23; --light:#25313f; --accent:#B8C3CE; --on-accent:#121a23;
+  }
+  body[data-state="connecting"], body[data-state="login"] {
     --bg:#101820; --light:#1c334a; --accent:#a5cfff; --on-accent:#0b253a;
   }
   .screen {
@@ -45,25 +53,41 @@
   .scene { width:100%; max-height:65vh; min-height:200px; display:block; color:var(--accent) }
   .arrival,.movement,.gap,.fault { display:none }
   [data-reason="person"] .arrival,[data-reason="door"] .movement,[data-reason="gap"] .gap,
-  [data-state="offline"] .fault,[data-state="lost"] .fault { display:block }
-  [data-state="person"] .closed,[data-state="offline"] .closed,[data-state="lost"] .closed { display:none }
+  [data-code="black"] .fault { display:block }
+  [data-code="red"] .closed,[data-code="yellow"] .closed,[data-code="black"] .closed { display:none }
   @media (prefers-reduced-motion:no-preference) {
-    [data-state="clear"] .pulse,[data-state="person"] .pulse {
+    [data-code="green"] .pulse,[data-code="red"] .pulse,[data-code="yellow"] .pulse {
       animation:expand 4s ease-out infinite; transform-origin:200px 200px;
     }
-    [data-state="person"] .pulse { animation-duration:1.8s }
+    [data-code="red"] .pulse { animation-duration:1.8s }
+    [data-code="yellow"] .pulse { animation-duration:2.6s }
     @keyframes expand { 0% { opacity:.55; transform:scale(.72) } 90%,100% { opacity:0; transform:scale(1.1) } }
   }
   #date { color:var(--sub); font-size:clamp(15px,1.8vw,21px) }
   #clock { display:block; font-weight:400; font-size:clamp(54px,8.4vw,116px); letter-spacing:-.05em; line-height:1.18 }
+  #level { display:inline-flex; align-items:center; gap:.5em; margin-top:clamp(12px,2.5vh,24px);
+    padding:.24em .76em; font:700 clamp(18px,1.8vw,25px)/1.3 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;
+    background:var(--accent); color:var(--on-accent); border:1px solid transparent; border-radius:8px }
+  #level:before { content:""; width:.39em; height:.39em; background:currentColor; border-radius:50% }
+  [data-code="black"] #level { background:#090C12; color:white; border-color:white }
+  [data-code="red"] #level { background:#E33E52; color:white; border-color:#ffffffad }
   h1 { font-size:clamp(30px,4.4vw,64px); color:var(--accent); line-height:1.25;
-    letter-spacing:-.055em; margin:clamp(18px,4vh,44px) 0 10px }
-  [data-state="person"] h1 { font-size:clamp(44px,7.1vw,100px); margin:0 0 14px }
-  [data-state="person"] #clock { font-size:clamp(24px,3.2vw,40px); margin-bottom:18px; letter-spacing:0 }
-  [data-state="person"] #date { display:none }
+    letter-spacing:-.055em; margin:12px 0 10px }
+  [data-code="red"] h1 { font-size:clamp(44px,7.1vw,100px) }
+  [data-code="red"] #clock,[data-code="black"] #clock { font-size:clamp(24px,3.2vw,40px); letter-spacing:0 }
+  [data-code="red"] #date,[data-code="black"] #date { display:none }
   [data-state="login"] #time { display:none }
   p { margin:0; color:var(--sub); font-size:clamp(16px,1.95vw,24px); letter-spacing:-.025em }
-  form { max-width:360px; margin-top:24px }
+  #access { max-width:390px; margin-top:24px }
+  #secureLink { display:flex; align-items:center; justify-content:space-between; gap:10px; text-decoration:none;
+    padding:13px 18px; border-radius:12px; font-weight:700 }
+  #secureLink:after { content:"→"; font-size:1.3em; line-height:.9 }
+  #secureAddress { margin:9px 0 15px; font-size:15px; overflow-wrap:anywhere }
+  #secureShortcut { color:var(--accent); text-underline-offset:4px; margin-left:auto }
+  #legacy { padding:0; background:none; border:0; color:var(--sub); text-decoration:underline;
+    text-underline-offset:5px; margin-bottom:5px; min-height:38px; font-size:14px }
+  #legacy:hover { color:var(--accent) }
+  #legacyHelp { font-size:14px; margin:6px 0 10px }
   input,button,select { padding:0 18px; border-radius:12px; min-height:48px; border:1px solid var(--rule);
     color:var(--ink); background:#ffffff08; font:inherit }
   input { width:100%; min-width:0; background:#0002 }
@@ -73,9 +97,6 @@
   button:not(:disabled):active { transform:scale(.98) }
   button:not(:disabled):hover { filter:brightness(1.13); border-color:var(--accent) }
   .primary { background:var(--accent); border:0; color:var(--on-accent) }
-  body[data-disarmed][data-state="clear"] {
-    --light:#283b4b; --accent:#aec7db; --on-accent:#101820;
-  }
   [data-disarmed] .pulse { display:none }
   #guard { margin:24px 0 4px; max-width:430px }
   #guard .row { margin-top:9px; gap:5px; padding:4px; border-radius:15px;
@@ -87,13 +108,16 @@
   #guard p { font-size:14px; line-height:1.55; margin-top:8px }
   #guardState { font-weight:650; color:var(--accent) }
   #modeError { color:#ffd19e }
-  #error { margin-top:12px; color:#ffb7b0; font-size:16px }
+  #error,#sessionError { margin-top:12px; color:#ffb7b0; font-size:16px }
+  #sessionError { flex:1 0 100%; margin-top:0 }
+  #history { flex-wrap:wrap }
+  #last { white-space:normal }
   footer { border-top:1px solid var(--rule); padding-top:clamp(14px,3.5vh,30px); min-height:62px; flex-wrap:wrap }
   #test { margin-left:auto }
   .last { color:var(--sub); font-size:clamp(14px,1.65vw,20px) }
   .last span { color:var(--ink) }
   #cameraError { flex-basis:100%; margin-bottom:6px; font-size:15px; color:#ffcca1; overflow-wrap:anywhere }
-  [data-state="person"] #cameraError { color:var(--ink) }
+  [data-code="red"] #cameraError { color:var(--ink) }
   [data-camera] main { grid-template-columns:59% 1fr; gap:4% }
   [data-camera] .scene { display:none }
   [data-camera] h1 { font-size:clamp(28px,4.2vw,60px) }
@@ -133,13 +157,23 @@
     [data-camera] main { gap:18px }
     [data-camera] #cameraNotice { margin-top:12px }
     [data-demo] main { padding:10px 0; gap:12px }
-    [data-demo] .scene { width:min(72vw,28vh) }
+    [data-demo] .scene { width:min(72vw,24vh) }
+    [data-connected]:not([data-demo]) .scene { width:min(64vw,22vh) }
+    [data-connected] .screen { padding-block:16px }
+    [data-connected] main { padding-block:12px; gap:12px }
+    [data-connected] #guard { margin-top:16px }
+    [data-connected] #level { margin-top:12px }
+    [data-connected] footer { padding-top:12px }
+    [data-connected] #history { max-width:calc(100% - 95px) }
+    [data-demo] #history { max-width:none }
     .last svg { display:none }
     .last span { display:block; margin-top:3px }
     .brand { gap:6px }
     #link { font-size:12px; gap:6px }
     button { padding:0 12px; font-size:15px }
-    form { margin:18px auto 0 }
+    #access { margin:18px auto 0 }
+    #legacy { margin-inline:auto }
+    main section { width:100% }
   }
   @media (max-height:465px) and (min-width:521px) {
     .screen { padding:10px 4% }
@@ -148,7 +182,7 @@
     #clock { font-size:42px }
     h1 { margin:12px 0 6px; font-size:28px }
     footer { padding-top:8px; min-height:0 }
-    form { margin-top:10px }
+    #access,#level { margin-top:10px }
   }
 </style>
 <body data-state="connecting">
@@ -158,7 +192,7 @@
       <svg viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
         <path d="M4 27V14a12 12 0 0 1 24 0v13H17V10l-7 3v14z"/>
       </svg>
-      Doorwatch <span class="badge" id="demo" hidden>데모</span>
+      DoorWatch <span class="badge" id="demo" hidden>데모</span>
     </div>
     <div class="row" id="link">연결 중</div>
   </header>
@@ -227,6 +261,7 @@
     <section>
       <div id="time"><div id="date"></div><time id="clock"></time></div>
       <div role="status" aria-live="assertive" aria-atomic="true">
+        <span id="level" lang="en" hidden></span>
         <h1 id="title">연결 중</h1>
         <p id="detail">서버에 연결하고 있어요.</p>
       </div>
@@ -241,21 +276,28 @@
         <p id="frontState"></p>
         <p id="modeError" hidden role="alert">설정을 저장하지 못했어요. 연결 상태를 확인하고 다시 시도하세요.</p>
       </div>
-      <form id="login" hidden>
-        <div class="row">
-          <input id="code" type="password" placeholder="연결 코드" aria-label="연결 코드" autocomplete="off" required>
-          <button class="primary">연결</button>
-        </div>
+      <div id="access" hidden>
+        <a class="primary" id="secureLink" hidden>HTTPS 로그인 열기</a>
+        <p id="secureAddress" hidden></p>
+        <button id="legacy" type="button" aria-expanded="false" aria-controls="login" hidden>기존 PC 연결 코드 사용</button>
+        <form id="login" autocomplete="off" hidden>
+          <p id="legacyHelp" hidden>기존 연결 코드만 입력하세요. 공통 비밀번호는 HTTPS 로그인 화면에서 사용하세요.</p>
+          <div class="row">
+            <input id="code" type="password" placeholder="연결 코드" aria-label="연결 코드" autocomplete="off" required>
+            <button class="primary" id="submit" type="submit">연결</button>
+          </div>
+        </form>
         <p id="error" role="alert"></p>
-      </form>
+      </div>
     </section>
   </main>
   <footer>
     <p id="cameraError" role="alert" hidden></p>
+    <p id="sessionError" role="alert" hidden></p>
     <div class="last row" id="history" hidden>
       <svg width="21" height="21" viewBox="0 0 24 24" stroke="currentColor" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
         <path d="M3 12a9 9 0 1 0 3-6.7L3 8m0-5v5h5m4-1v5l3 2"/>
-      </svg>최근 감지 <span id="last"></span>
+      </svg>최근 Code Red <span id="last"></span>
     </div>
     <div class="row" id="test" hidden>
       <select id="reason" aria-label="테스트할 감지 유형" disabled>
@@ -276,6 +318,7 @@
       </button>
     </div>
     <button type="button" id="cameraStop" hidden>테스트 중지</button>
+    <a id="secureShortcut" hidden>HTTPS 로그인 열기</a>
     <button type="button" id="forget" hidden>연결 해제</button>
   </footer>
 </div>
@@ -287,22 +330,35 @@
     standby: ['테스트 대기 중', '실제 영상은 카메라 테스트를 시작하면 표시됩니다.'],
     clear: ['문 앞 감시 중', '감지된 변화가 없어요.'],
     disarmed: ['경계 해제', '문 앞에 변화가 있어도 PC 화면 전환과 경보는 멈춰 있어요.'],
-    door: ['문 움직임', '방문이 움직였어요. 지금 확인하세요.'],
-    gap: ['문틈 변화', '문틈에 변화가 생겼어요. 지금 확인하세요.'],
+    door: ['문 움직임', '문이 움직였어요. 문틈에 변화가 생기거나 사람이 감지되면 Code Red로 전환합니다.'],
+    gap: ['문틈 변화', '문틈에 변화가 생겼어요. 지금 방문 앞을 확인하세요.'],
     person: ['사람 감지', '지금 방문 앞을 확인하세요.'],
-    offline: ['카메라 끊김', '영상이 없어 문 앞을 확인할 수 없어요.'],
+    offline: ['카메라 끊김', '카메라의 전원과 네트워크 연결을 확인하세요.'],
     retrying: ['카메라 끊김', '재연결 중입니다. 계속 끊기면 테스트를 중지하고 주소와 계정을 확인하세요.'],
     starting: ['감시 준비 중', '카메라 영상을 기다리고 있어요.'],
-    lost: ['서버 연결 끊김', '자동으로 다시 연결하고 있어요.'],
+    lost: ['서버 연결 끊김', '서버와 네트워크 상태를 확인하세요. 자동으로 다시 연결하고 있어요.'],
     connecting: ['연결 중', '서버에 연결하고 있어요.'],
-    login: ['허브 연결', '서버의 연결 코드를 입력하세요.']
+    login: ['허브 연결', '서버의 PC 연결 코드를 입력하세요.'],
+    password: ['DoorWatch 로그인', '서버에서 설정한 공통 비밀번호를 입력하세요.'],
+    link: ['DoorWatch 로그인', '아래 서버 주소를 확인하고 HTTPS 로그인 화면으로 이동하세요.'],
+    invalid: ['서버 주소 확인', '서버에서 발급한 HTTPS 주소로 직접 접속하세요.']
   }
+  const levels = {green:'Code Green', yellow:'Code Yellow', red:'Code Red', black:'Code Black'}
   let socket, watchdog, retry, pending, token = '', demo = false, detected = null, lastReason = ''
   let camera = false, gapGuides = false, frameUrl = '', frameTimeout
   const local = ['127.0.0.1','localhost','[::1]'].includes(location.hostname)
   const wsBase = (location.protocol === 'https:' ? 'wss:' : 'ws:') + '//' + location.host
   const key = 'doorwatch.token'
-  try { token = sessionStorage.getItem(key) || '' } catch {}
+  const browser = '@browser'
+  let auth = 'login', secureUrl = ''
+  const tls = location.protocol === 'https:'
+  function forgetCode() {
+    try { sessionStorage.removeItem(key) } catch {}
+  }
+  try {
+    token = sessionStorage.getItem(key) || ''
+    if (token === browser) { forgetCode(); token = '' }
+  } catch {}
   const pad = n => String(n).padStart(2, '0')
   function tick() {
     const now = new Date()
@@ -317,32 +373,48 @@
       el('last').textContent = prefix + day + ' ' + [when.getHours(), when.getMinutes(), when.getSeconds()].map(pad).join(':')
     }
   }
-  function show(state, reason) {
+  function show(state, reason, code) {
     const online = ['person', 'clear', 'offline', 'starting'].includes(state)
-    const kind = state === 'person' ? (['door','gap'].includes(reason) ? reason : 'person') : ''
-    if (kind) lastReason = kind
+    const body = document.body
+    if (!online || demo) {
+      el('guard').hidden = true
+      body.removeAttribute('data-disarmed')
+    }
+    // A live legacy server may not send the new code field yet.
+    if (state === 'lost' || state === 'offline' || state === 'starting') code = 'black'
+    else if (!online) code = ''
+    else if (body.hasAttribute('data-disarmed')) code = 'idle'
+    else if (!['green','yellow','red','black','idle'].includes(code)) {
+      code = reason === 'door' ? 'yellow' : state === 'person' ? 'red' : 'green'
+    }
+    const kind = code === 'yellow' ? 'door' : code === 'red' ? (reason === 'gap' ? 'gap' : 'person') : ''
+    if (code === 'red') lastReason = kind
+    const priorCode = body.dataset.code
+    body.dataset.code = code
+    body.dataset.state = state
+    body.dataset.reason = kind
     document.body.toggleAttribute('data-connected', online)
     document.body.toggleAttribute('data-demo', demo)
     document.body.toggleAttribute('data-camera', camera)
-    if (!online || demo) {
-      el('guard').hidden = true
-      document.body.removeAttribute('data-disarmed')
-    }
-    const label = demo && !camera && state === 'clear' ? 'standby' :
+    const label = state === 'login' ? auth : kind || (
+      demo && !camera && code === 'green' ? 'standby' :
       camera && state === 'offline' ? 'retrying' :
-      state === 'clear' && document.body.hasAttribute('data-disarmed') ? 'disarmed' : kind || state
-    if (document.body.dataset.label !== label) {
-      document.body.dataset.label = label
-      document.body.dataset.state = state
-      document.body.dataset.reason = kind
+      code === 'idle' ? 'disarmed' : state)
+    if (body.dataset.label !== label || priorCode !== code) {
+      body.dataset.label = label
+      el('level').hidden = !levels[code]
+      el('level').textContent = levels[code] || ''
       const [title, detail] = labels[label]
       el('title').textContent = title
-      el('detail').textContent = detail
-      document.title = title + ' · Doorwatch'
+      el('detail').textContent = code === 'yellow' && demo && !camera
+        ? '문만 움직이면 경보가 울리지 않아요. 문틈 변화나 사람 감지를 선택해 Code Red를 시험하세요.'
+        : detail
+      document.title = [levels[code], title, 'DoorWatch'].filter(Boolean).join(' · ')
     }
     el('link').textContent = online ? '서버 연결됨' :
       state === 'lost' ? '연결 끊김' : state === 'login' ? '연결 안 됨' : '연결 중'
-    el('login').hidden = state !== 'login'
+    el('access').hidden = state !== 'login'
+    if (state === 'login') showLogin()
     el('demo').hidden = !demo
     el('demo').textContent = camera ? '실제 영상' : '데모'
     el('test').hidden = !demo || camera
@@ -351,6 +423,8 @@
     el('cameraStop').hidden = el('cameraNotice').hidden = el('cameraPreview').hidden = !camera
     if (camera && state === 'offline') clearFrame('카메라 재연결 대기 중')
     el('forget').hidden = demo || !token
+    el('secureShortcut').hidden = demo || !token || auth !== 'link'
+    el('forget').textContent = token === browser ? '로그아웃' : '연결 해제'
     el('history').hidden = state === 'login' || state === 'connecting'
     tick()
   }
@@ -372,9 +446,11 @@
     token = ''
     detected = null
     lastReason = ''
-    try { sessionStorage.removeItem(key) } catch {}
+    forgetCode()
     el('code').value = ''
     el('error').textContent = error
+    el('sessionError').hidden = true
+    el('modeError').hidden = true
     show('login')
   }
   function recover() {
@@ -413,6 +489,7 @@
         body:JSON.stringify({mode:button.dataset.mode})
       })
       // Only the WebSocket renders state, so concurrent updates keep their order.
+      if (response.status === 401 && token === browser) return disconnect('세션이 만료됐어요. 다시 로그인하세요.')
       if (!response.ok) throw new Error()
     } catch { el('modeError').hidden = false }
     finally {
@@ -432,14 +509,14 @@
       el('gapMeasure').toggleAttribute('data-uncertain', !measuring && !measured)
       updateLegend()
     }
-    if (!demo && !document.body.hasAttribute('data-connected')) {
+    if (!demo && token !== browser && !document.body.hasAttribute('data-connected')) {
       try { sessionStorage.setItem(key, token) } catch {}
     }
     const timestamp = Number.isFinite(data.last_person_at) ? data.last_person_at : null
     if (detected !== timestamp) lastReason = ''
     detected = timestamp
     if (!demo && data.mode) showGuard(data)
-    show(data.status, data.reason)
+    show(data.status, data.reason, data.code)
   }
   function connect() {
     if (!demo && !token) return show('login')
@@ -448,7 +525,9 @@
     } catch { return recover() }
     expectState()
     socket.onopen = () => socket.send(JSON.stringify({token:demo ? '' : token}))
-    socket.onclose = event => event.code === 4401 && !demo ? disconnect('연결 코드를 확인하세요.') : recover()
+    socket.onclose = event => event.code === 4401 && !demo
+      ? disconnect(token === browser ? '세션이 만료됐어요. 쿠키 설정을 확인한 후 다시 로그인하세요.' : '연결 코드를 확인하세요.')
+      : recover()
     socket.onmessage = event => {
       let data
       try { data = JSON.parse(event.data) } catch { return }
@@ -518,6 +597,7 @@
   el('cameraStop').onclick = () => endCamera()
   window.addEventListener('pagehide', () => {
     stop()
+    el('code').value = ''
     if (camera) {
       clearFrame()
       camera = false
@@ -527,17 +607,87 @@
     }
   })
   window.addEventListener('pageshow', event => { if (event.persisted) init() })
+  function useAccess(info) {
+    if (token === browser) token = ''
+    auth = 'login'
+    secureUrl = ''
+    if (info.enabled === false) return
+    if (info.enabled !== true) throw new Error()
+    if (tls && !('url' in info)) {
+      auth = 'password'
+      forgetCode()
+      token = info.signed_in === true ? browser : ''
+      return
+    }
+    // A legacy listener advertises the secure origin. Never submit a password
+    // to the advertised address or navigate there without a user action.
+    try {
+      const url = new URL(info.url)
+      const lan = /^(10\.|192\.168\.|172\.(1[6-9]|2[0-9]|3[01])\.)/.test(url.hostname)
+      const ipv4 = /^\d+\.\d+\.\d+\.\d+$/.test(url.hostname)
+      if (url.protocol !== 'https:' || !lan || !ipv4 || url.port !== '8767' ||
+          url.username || url.password || url.pathname !== '/' || url.search || url.hash) throw new Error()
+      secureUrl = url.origin
+      el('secureShortcut').href = secureUrl
+      auth = 'link'
+    } catch {
+      token = ''
+      auth = 'invalid'
+    }
+  }
+  function showLogin() {
+    const link = auth === 'link'
+    el('secureLink').hidden = el('secureAddress').hidden = el('legacy').hidden = !link
+    el('secureAddress').textContent = secureUrl
+    if (link) el('secureLink').href = secureUrl
+    el('legacy').setAttribute('aria-expanded', 'false')
+    el('legacyHelp').hidden = !link
+    el('login').hidden = link || auth === 'invalid'
+    el('code').placeholder = auth === 'password' ? '공통 비밀번호' : 'PC 연결 코드'
+    el('code').setAttribute('aria-label', el('code').placeholder)
+    el('submit').textContent = auth === 'password' ? '로그인' : '연결'
+  }
+  el('legacy').onclick = () => {
+    if (auth !== 'link') return
+    const form = el('login')
+    form.hidden = !form.hidden
+    el('legacy').setAttribute('aria-expanded', String(!form.hidden))
+    el('code').value = ''
+    if (!form.hidden) el('code').focus()
+  }
+  async function browserRequest(path, data) {
+    if (!tls || auth !== 'password') throw new Error()
+    const control = new AbortController()
+    const wait = setTimeout(() => control.abort(), 10000)
+    try {
+      const response = await fetch(path, {
+        method:'POST', mode:'same-origin', credentials:'same-origin', redirect:'error',
+        signal:control.signal, cache:'no-store', headers:{'Content-Type':'application/json'},
+        body:JSON.stringify(data)
+      })
+      if (response.ok && (await response.json()).ok !== true) throw new Error()
+      return response.status
+    } finally { clearTimeout(wait) }
+  }
   async function init() {
     const abort = new AbortController()
     pending = abort
     const wait = setTimeout(() => abort.abort(), 7000)
     try {
-      const response = await fetch('/info', {cache:'no-store', signal:abort.signal})
+      const options = {cache:'no-store', signal:abort.signal, mode:'same-origin', redirect:'error'}
+      const response = await fetch('/info', options)
       if (!response.ok) throw new Error()
       const info = await response.json()
       if (pending !== abort) return
       demo = info.demo === true
       if (demo) token = ''
+      else {
+        const result = await fetch('/api/access', options)
+        if (!result.ok && result.status !== 404) throw new Error()
+        const access = result.ok ? await result.json() : {enabled:false}
+        if (pending !== abort) return
+        useAccess(access)
+      }
       show('connecting')
       connect()
     } catch {
@@ -547,15 +697,43 @@
       clearTimeout(wait)
     }
   }
-  el('login').onsubmit = event => {
+  el('login').onsubmit = async event => {
     event.preventDefault()
-    token = el('code').value.trim()
+    if (el('submit').disabled || el('login').hidden || el('access').hidden) return
+    const value = el('code').value
     el('code').value = ''
-    if (!token) return
+    el('error').textContent = ''
+    if (auth === 'password') {
+      el('submit').disabled = true
+      try {
+        const status = await browserRequest('/api/login', {client:'web', password:value})
+        if (status === 401) return disconnect('비밀번호를 확인한 후 다시 시도하세요.')
+        if (status === 429) return disconnect('로그인 시도가 많아요. 잠시 후 다시 시도하세요.')
+        if (status !== 200) throw new Error()
+        token = browser
+      } catch {
+        return disconnect('로그인할 수 없어요. 서버와 HTTPS 연결을 확인하세요.')
+      } finally { el('submit').disabled = false }
+    } else {
+      if (!value.trim() || value.trim() === browser) return disconnect('PC 연결 코드를 확인하세요.')
+      token = value.trim()
+    }
     show('connecting')
     connect()
   }
-  el('forget').onclick = () => disconnect('')
+  el('forget').onclick = async () => {
+    if (token === browser) {
+      el('forget').disabled = true
+      try {
+        if (await browserRequest('/api/logout', {}) !== 200) throw new Error()
+      } catch {
+        el('sessionError').textContent = '로그아웃을 확인하지 못했어요. 연결을 확인한 후 다시 시도하세요.'
+        el('sessionError').hidden = false
+        return
+      } finally { el('forget').disabled = false }
+    }
+    disconnect('')
+  }
   el('simulate').onclick = () => {
     if (demo && socket && socket.readyState === WebSocket.OPEN && !el('simulate').disabled) {
       el('cameraError').hidden = true

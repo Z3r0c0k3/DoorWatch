@@ -3,7 +3,7 @@ import os
 import sys
 import unittest
 from types import SimpleNamespace
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 
 from doorwatch import focus_windows as windows
 
@@ -35,10 +35,16 @@ class WindowsFocusTests(unittest.TestCase):
                     WS_EX_TOOLWINDOW=1,
                     WS_EX_NOACTIVATE=2,
                     SW_RESTORE=9,
+                    SW_MAXIMIZE=3,
+                    HWND_TOP=0,
+                    SWP_ASYNCWINDOWPOS=16384,
+                    SWP_NOOWNERZORDER=512,
+                    SWP_SHOWWINDOW=64,
                 ),
             )
         )
         self.dll = self.enterContext(patch.object(ctypes, "windll", create=True))
+        self.dll.user32.SetThreadDpiAwarenessContext.return_value = -2
         self.image = self.enterContext(
             patch.object(windows, "_image", return_value=EDITOR)
         )
@@ -106,3 +112,112 @@ class WindowsFocusTests(unittest.TestCase):
         windows.focus_app(EDITOR)
         self.gui.SetForegroundWindow.assert_not_called()
         self.dll.user32.ShowWindowAsync.assert_not_called()
+
+    def test_two_identical_tabs_same_process_and_reused_pid(self):
+        self.handles = [10, 11]
+        self.gui.GetWindowText.return_value = "Secret browser tab"
+        self.process.GetWindowThreadProcessId.side_effect = lambda _: (1, 55)
+        with (
+            patch.object(windows, "_started", return_value=777) as started,
+            patch.object(windows, "_displays", return_value={"main": 1}),
+            patch.object(windows, "_place") as place,
+        ):
+            choices = windows.windows()
+            self.assertEqual(len({label for _, label in choices}), 2)
+            self.assertTrue(
+                all("PID 55" in label and "Secret" not in key for key, label in choices)
+            )
+            self.assertEqual(len({key for key, _ in choices}), 2)
+            self.gui.GetWindowText.reset_mock()
+            second = [("main", choices[1][0], True)]
+            self.assertEqual(windows.present(second), [])
+            place.assert_called_once_with(11, 55, 1, True)
+            place.reset_mock()
+            started.return_value = 778
+            self.assertTrue(windows.present(second))
+            started.return_value = 777
+            self.handles = [10]
+            self.assertTrue(windows.present(second))
+            place.assert_not_called()
+            self.gui.GetWindowText.assert_not_called()
+
+    def test_three_targets_missing_display_and_rejected_duplicates(self):
+        targets = [("one", "w1", True), ("two", "w2", False), ("three", "w3", True)]
+        displays = {"one": 1, "two": 2, "three": 3}
+        with (
+            patch.object(windows, "_displays", return_value=displays),
+            patch.object(
+                windows,
+                "_live",
+                return_value=[
+                    ("w1", EDITOR, 55, 10),
+                    ("w2", EDITOR, 55, 11),
+                    ("w3", EDITOR, 58, 12),
+                ],
+            ),
+            patch.object(windows, "_place") as place,
+        ):
+            self.assertEqual(windows.present(targets), [])
+            self.assertEqual(
+                place.call_args_list,
+                [call(12, 58, 3, True), call(11, 55, 2, False), call(10, 55, 1, True)],
+            )
+            place.reset_mock()
+            del displays["two"]
+            self.assertEqual(len(windows.present(targets)), 1)
+            self.assertEqual(place.call_count, 2)
+            place.reset_mock()
+            for bad in (("d", "w1", True), ("one", "w4", True), ("d", "w4", 1)):
+                self.assertTrue(windows.present([*targets[:2], bad]))
+            self.assertTrue(windows.present([*targets, ("d", "w4", True)]))
+            place.assert_not_called()
+
+    def test_minimized_window_covers_negative_display_without_toggle(self):
+        self.gui.IsIconic.side_effect = [True, False, False]
+        self.gui.GetWindowPlacement.return_value = (0, 1)
+        display = ((-1440, -100, 0, 800), (-1440, -100, 0, 760))
+        outer = (0, 0, 600, 400)
+        visible = (8, 0, 592, 392)
+        with (
+            patch.object(windows, "_activate") as activate,
+            patch.object(
+                windows, "_frame", side_effect=[(outer, visible), (outer, display[0])]
+            ),
+        ):
+            windows._place(10, -10, display, True)
+        self.dll.user32.ShowWindowAsync.assert_called_once()
+        self.assertEqual(
+            self.gui.SetWindowPos.call_args.args[2:6], (-1448, -100, 1456, 908)
+        )
+        activate.assert_called_once_with(10)
+
+    def test_windowed_move_keeps_size_when_it_fits(self):
+        self.gui.GetWindowPlacement.return_value = (0, 1)
+        display = ((-1440, -100, 0, 800), (-1440, -100, 0, 760))
+        original = (0, 0, 600, 400)
+        moved = (-600, 0, 0, 400)
+        with (
+            patch.object(windows, "_activate"),
+            patch.object(
+                windows, "_frame", side_effect=[(original, original), (moved, moved)]
+            ),
+        ):
+            windows._place(10, -10, display, False)
+        self.assertEqual(self.gui.SetWindowPos.call_args.args[2:6], (-600, 0, 600, 400))
+        self.dll.user32.ShowWindowAsync.assert_not_called()
+
+    def test_monitor_sort_primary_first_and_limit_three(self):
+        api = Mock(error=OSError)
+        api.EnumDisplayMonitors.return_value = [(i, None, None) for i in (3, 1, 2, 4)]
+        api.GetMonitorInfo.side_effect = lambda i: {
+            "Flags": int(i == 3),
+            "Device": str(i),
+            "Monitor": (i * 800 - 2400, 0, i * 800 - 1600, 600),
+            "Work": (i * 800 - 2400, 0, i * 800 - 1600, 560),
+        }
+        api.EnumDisplayDevices.side_effect = lambda d, i, f: SimpleNamespace(DeviceID=d)
+        with patch.dict(sys.modules, win32api=api):
+            self.assertEqual(
+                windows.monitors(),
+                [("3", "1 · 800×600"), ("1", "2 · 800×600"), ("2", "3 · 800×600")],
+            )

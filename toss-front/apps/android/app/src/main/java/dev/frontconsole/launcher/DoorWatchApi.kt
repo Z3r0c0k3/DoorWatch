@@ -8,6 +8,10 @@ import javax.net.ssl.HttpsURLConnection
 import javax.net.ssl.SSLContext
 import javax.net.ssl.SSLException
 
+internal enum class DoorWatchCode(val label: String) {
+    GREEN("Code Green"), YELLOW("Code Yellow"), RED("Code Red"), BLACK("Code Black"), IDLE("경계 해제")
+}
+
 internal data class DoorWatchStatus(
     val status: String,
     val reason: String?,
@@ -16,25 +20,46 @@ internal data class DoorWatchStatus(
     val modeEvent: String?,
     val automatic: Boolean,
     val owner: String,
-    val presence: Boolean?
+    val presence: Boolean?,
+    private val serverCode: DoorWatchCode? = null
 ) {
-    val alarm get() = armed && status == "person"
+    val code get() = when {
+        status == "offline" || status == "starting" -> DoorWatchCode.BLACK
+        !armed -> DoorWatchCode.IDLE
+        serverCode != null -> serverCode
+        // Older servers reported every trigger as "person", including door movement.
+        reason == "door" -> DoorWatchCode.YELLOW
+        status == "person" -> DoorWatchCode.RED
+        status == "clear" -> DoorWatchCode.GREEN
+        else -> DoorWatchCode.BLACK
+    }
+    val alarm get() = code == DoorWatchCode.RED
     val modeLabel get() = if (armed) "경계 활성화" else "경계 해제"
-    val cameraLabel get() = when (status) {
-        "clear" -> "정상"
-        "starting" -> "시작 중"
-        "person" -> when (reason) {
-            "door" -> "문 움직임 감지"
-            "gap" -> "문틈 변화 감지"
-            else -> "사람 감지"
-        }
-        else -> "연결 끊김"
+    val cameraLabel get() = when (code) {
+        DoorWatchCode.YELLOW -> "문 움직임 감지"
+        DoorWatchCode.RED -> if (reason == "gap") "문틈 변화 감지" else "사람 감지"
+        DoorWatchCode.BLACK -> if (status == "starting") "카메라 시작 중" else "카메라 연결 확인 필요"
+        else -> "정상"
     }
 
     fun notification(previous: DoorWatchStatus?): String? = when {
         previous == null || modeEvent == null || modeEvent == previous.modeEvent || !automatic -> null
         armed -> "[경계 활성화] ${owner}님 환영합니다."
         else -> "[경계 해제] 자리를 비워 경계가 해제되었습니다."
+    }
+
+    // Red stays on screen until the server clears the incident. Other code
+    // changes get one short notice, even when a mode change arrives with them.
+    fun notice(previous: DoorWatchStatus?, previousCode: DoorWatchCode?): String? = when {
+        alarm -> null
+        previousCode != code && (code == DoorWatchCode.YELLOW || code == DoorWatchCode.BLACK) ->
+            "${code.label} · $cameraLabel"
+        code == DoorWatchCode.YELLOW || code == DoorWatchCode.BLACK -> null
+        else -> notification(previous) ?: when {
+            previousCode != null && previousCode != code && code == DoorWatchCode.GREEN ->
+                "${code.label} · 이상 없음"
+            else -> null
+        }
     }
 
     companion object {
@@ -50,7 +75,9 @@ internal data class DoorWatchStatus(
                 modeEvent = if (json.isNull("mode_event_id")) null else json.getString("mode_event_id"),
                 automatic = json.optString("mode_source") == "auto",
                 owner = json.optString("owner_name").trim().take(40).ifBlank { "사용자" },
-                presence = if (json.isNull("presence")) null else json.getBoolean("presence")
+                presence = if (json.isNull("presence")) null else json.getBoolean("presence"),
+                serverCode = if (json.isNull("code")) null else
+                    DoorWatchCode.valueOf(json.getString("code").uppercase())
             )
         }
     }
@@ -63,6 +90,8 @@ internal class DoorWatchRejected : Exception()
 internal class DoorWatchClient private constructor(
     val origin: String, private val pin: String, private val token: String
 ) {
+    internal val certificatePin get() = pin
+    internal val authToken get() = token
     private val pinned by lazy {
         SSLContext.getInstance("TLS").apply { init(null, arrayOf(LabTrust(pin)), null) }.socketFactory
     }
@@ -74,9 +103,19 @@ internal class DoorWatchClient private constructor(
     }
 
     fun poll(present: Boolean?, registered: Boolean): DoorWatchStatus {
-        val bytes = JSONObject().put("present", present?.takeIf { registered } ?: JSONObject.NULL)
-            .put("registered", registered).toString().toByteArray()
-        val connection = URL("$origin/api/front").openConnection() as HttpsURLConnection
+        val report = JSONObject().put("present", present?.takeIf { registered } ?: JSONObject.NULL)
+            .put("registered", registered)
+        return request("/api/front", report)
+    }
+
+    fun setMode(mode: String): DoorWatchStatus {
+        require(mode in setOf("armed", "disarmed", "auto"))
+        return request("/api/mode", JSONObject().put("mode", mode))
+    }
+
+    private fun request(path: String, data: JSONObject): DoorWatchStatus {
+        val bytes = data.toString().toByteArray()
+        val connection = URL("$origin$path").openConnection() as HttpsURLConnection
         try {
             with(connection) {
                 instanceFollowRedirects = false
@@ -123,8 +162,9 @@ internal class DoorWatchClient private constructor(
 }
 
 internal fun doorWatchError(e: Exception) = when (e) {
-    is DoorWatchRejected -> "인증에 실패했어요. PC에서 연결 코드를 확인해 주세요."
-    is SSLException -> "서버 인증서를 확인할 수 없어요. 연결 코드와 기기 시간을 확인해 주세요."
-    is IllegalArgumentException, is java.net.URISyntaxException -> "PC에서 받은 연결 코드를 그대로 붙여 넣어 주세요."
-    else -> "연결할 수 없어요. PC의 DoorWatch 서버와 네트워크를 확인해 주세요."
+    is DoorWatchLoginError -> e.hint
+    is DoorWatchRejected -> "공통 비밀번호로 다시 로그인하거나 기존 연결 코드를 확인해 주세요."
+    is SSLException -> "서버 인증서를 확인할 수 없어요. IP 주소와 기기 시간을 확인해 주세요."
+    is IllegalArgumentException, is java.net.URISyntaxException -> "서버 주소와 입력한 연결 정보를 확인해 주세요."
+    else -> "연결할 수 없어요. DoorWatch 서버와 네트워크를 확인해 주세요."
 }

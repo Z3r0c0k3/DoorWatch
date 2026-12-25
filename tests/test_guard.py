@@ -68,24 +68,39 @@ class GuardTests(unittest.TestCase):
 
     def test_active_visit_cleared_and_partial_hits_not_replayed(self):
         door = Door(ServerConfig("", "", hits=2))
-        door.observe("door")
+        door.observe("gap")
         first = door.event_id
+        self.assertIsNotNone(first)
         before = door.guard.snapshot()
         door.guard.select("disarmed")
         door.guard_changed(before)
         self.assertEqual(door.status, "clear")
+        self.assertEqual(door.code, "idle")
         for value in ("door", "gap", True, True, True):
             door.observe(value)
             self.assertEqual(door.status, "clear")
             self.assertIsNone(door.event_id)
         door.observe(None)
         self.assertEqual(door.status, "offline")
+        self.assertEqual(door.code, "black")
         door.guard.select("armed")
         door.observe(True)
         self.assertIsNone(door.event_id)
         door.observe("gap")
         self.assertIsNotNone(door.event_id)
         self.assertNotEqual(first, door.event_id)
+
+    def test_disarm_clears_warning_and_rearm_has_no_lingering_motion(self):
+        door = Door(ServerConfig("", ""))
+        door.observe("door")
+        self.assertEqual(door.code, "yellow")
+        for mode, expected in (("disarmed", "idle"), ("armed", "green")):
+            before = door.guard.snapshot()
+            door.guard.select(mode)
+            door.guard_changed(before)
+            door.observe(False)
+            self.assertIsNone(door.reason)
+            self.assertEqual(door.code, expected)
 
 
 class ControlTests(unittest.IsolatedAsyncioTestCase):
@@ -154,9 +169,12 @@ class ControlTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(
             (await client.get("/ws", ssl=pin, headers=headers)).status, 404
         )
-        self.assertEqual(
-            (await client.post("/api/mode", ssl=pin, headers=headers)).status, 404
-        )
+        for choice in ("armed", "disarmed", "auto"):
+            response = await client.post(
+                "/api/mode", ssl=pin, headers=headers, json={"mode": choice}
+            )
+            self.assertEqual(response.status, 200)
+            self.assertEqual((await response.json())["mode"], choice)
         for invalid in (
             {"mode": "armed"},
             {"present": False, "registered": False},

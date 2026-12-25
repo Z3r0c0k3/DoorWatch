@@ -66,6 +66,7 @@ class PreviewTests(unittest.IsolatedAsyncioTestCase):
         messages = [await ws.receive(timeout=2) for _ in range(3)]
         states = [msg.json() for msg in messages if msg.type == WSMsgType.TEXT]
         self.assertEqual([m["status"] for m in states], ["starting", "person"])
+        self.assertEqual([m["code"] for m in states], ["black", "red"])
         self.assertEqual([m["layout"] for m in states], ["door_gap", "door_gap"])
         self.assertEqual(states[1]["reason"], "gap")
         self.assertEqual(states[1]["gap_px"], 86)
@@ -80,6 +81,7 @@ class PreviewTests(unittest.IsolatedAsyncioTestCase):
         await subscriber.send_json({"type": "simulate", "reason": "door"})
         simulated = await subscriber.receive_json(timeout=2)
         self.assertEqual(simulated["reason"], "door")
+        self.assertEqual(simulated["code"], "yellow")
         self.assertNotIn("gap_px", simulated)
         other = await self.start()
         self.assertEqual((await other.receive_json(timeout=2))["type"], "error")

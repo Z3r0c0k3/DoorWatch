@@ -9,6 +9,7 @@
 doorwatch/**
 !doorwatch/__init__.py
 !doorwatch/__main__.py
+!doorwatch/access.py
 !doorwatch/agent_config.py
 !doorwatch/agent.py
 !doorwatch/config.py

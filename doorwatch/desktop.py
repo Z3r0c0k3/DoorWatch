@@ -7,10 +7,10 @@ from concurrent.futures import ThreadPoolExecutor
 
 logger = logging.getLogger(__name__)
 _MESSAGES = {
-    "person": "문 앞에 사람이 감지되었습니다.",
-    "door": "문이 움직였습니다.",
-    "gap": "문틈에 변화가 감지되었습니다.",
-    "offline": "감지 연결을 확인해 주세요.",
+    "person": "[Code Red] 문 앞에 사람이 감지되었습니다.",
+    "door": "[Code Yellow] 문이 움직였습니다.",
+    "gap": "[Code Red] 문틈에 변화가 감지되었습니다.",
+    "offline": "[Code Black] 서버와 카메라 연결을 확인해 주세요.",
     "armed": "[경계 활성화] {name}님 환영합니다.",
     "disarmed": "[경계 해제] 자리를 비워 경계가 해제되었습니다.",
 }
@@ -71,23 +71,26 @@ def _platform_apps():
     return apps
 
 
-def running_apps():
-    return _platform_apps().running_apps()
+def window_catalog():
+    apps = _platform_apps()
+    return apps.monitors(), apps.windows()
 
 
-def _show(screen, space, app_id, fallback):
+def _show(screen, space, targets, fallback):
     if screen == "switch":
         _switch(space)
         return None
     try:
-        _platform_apps().focus_app(app_id)
+        issues = _platform_apps().present(list(targets))
     except Exception as exc:  # noqa: BLE001 - a native failure still needs the configured fallback
         logger.warning("App activation failed (%s)", type(exc).__name__)
-        if not fallback:
-            return "지정 앱을 앞으로 가져올 수 없습니다. 실행 상태와 권한을 확인하세요."
+        issues = ["창 배치에 실패했습니다. 실행 상태와 권한을 확인하세요."]
+    if not issues:
+        return None
+    if fallback:
         _switch(space)
-        return "지정 앱 전환에 실패해 대체 동작을 요청했습니다."
-    return None
+        return "창 배치 실패로 대체 동작을 요청했습니다. 창을 다시 지정하세요."
+    return " · ".join(issues)
 
 
 def react(
@@ -96,7 +99,7 @@ def react(
     *,
     owner_name: str | None = None,
     screen: str = "switch",
-    app_id: str = "",
+    targets: tuple[tuple[str, str, bool], ...] = (),
     fallback: bool = False,
     notify: bool = True,
     test: bool = False,
@@ -105,7 +108,7 @@ def react(
     if event not in _MESSAGES:
         logger.warning("Ignoring unknown desktop event")
         return ("알 수 없는 감지 유형입니다.",)
-    switch = screen in ("switch", "focus") and event in ("person", "door", "gap")
+    switch = screen in ("switch", "windows") and event in ("person", "gap")
     if not switch and not notify:
         return ()
     if sys.platform not in {"win32", "darwin"}:
@@ -125,7 +128,7 @@ def react(
     with ThreadPoolExecutor(max_workers=2) as pool:
         actions = {}
         if switch:
-            actions["화면 전환"] = pool.submit(_show, screen, space, app_id, fallback)
+            actions["화면 전환"] = pool.submit(_show, screen, space, targets, fallback)
         if notify:
             actions["시스템 알림"] = pool.submit(_notify, message)
         for name, action in actions.items():

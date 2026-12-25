@@ -55,9 +55,6 @@ analysis = Analysis(
     pathex=[str(root)],
     datas=[(str(assets / "doorwatch.png"), "doorwatch")],
     excludes=list(server_modules),
-    hiddenimports=[
-        "keyring.backends.Windows" if windows else "keyring.backends.macOS",
-    ],
 )
 for module, *_ in analysis.pure:
     if module in server_modules or module.startswith(server_prefixes):

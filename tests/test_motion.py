@@ -132,6 +132,17 @@ class MotionTests(unittest.TestCase):
         frame[600:612, 715:727] = 92
         self.assertEqual(self.detector.update(frame), "gap")
 
+    def test_object_present_while_panel_moves_takes_priority_over_wind(self):
+        for infrared in (True, False):
+            for dx, dy in ((2, 0), (-2, -3), (0, 6)):
+                with self.subTest(infrared=infrared, dx=dx, dy=dy):
+                    detector = GapMotion()
+                    self.assertIsNone(detector.update(doorway(infrared=infrared)))
+                    frame = doorway(dx, dy, infrared=infrared)
+                    frame[605:617, 715:727] = 92
+                    self.assertEqual(detector.update(frame), "gap")
+                    self.assertIsNone(detector.update(frame.copy()))
+
     def test_small_object_in_curved_gap_in_infrared(self):
         frame = doorway(infrared=True)
         self.assertIsNone(self.detector.update(frame))
@@ -262,6 +273,19 @@ class CurrentViewTests(unittest.TestCase):
             with self.subTest(dx=dx, dy=dy):
                 self.assertEqual(self.detector.update(current_view(dx, dy)), "door")
                 self.assertEqual(self.detector.update(self.base), "door")
+
+    def test_swaying_panel_edge_crossing_previous_gap_does_not_fake_an_object(self):
+        for dy in (3, -3, 15, -12, 26, -29, 3, 0):
+            with self.subTest(dy=dy):
+                frame = current_view(dy=dy)
+                self.assertEqual(self.detector.update(frame), "door")
+                self.assertLess(self.detector.area, self.detector.gap_area)
+
+    def test_head_and_panel_move_in_same_exposure(self):
+        frame = current_view(dx=4, dy=-2)
+        cv2.ellipse(frame, (858, 553), (32, 16), -14, 0, 360, (58, 58, 58), -1)
+        self.assertEqual(self.detector.update(frame), "gap")
+        self.assertIsNone(self.detector.update(frame))
 
     def test_head_visible_in_lower_gap_only(self):
         frame = self.base.copy()

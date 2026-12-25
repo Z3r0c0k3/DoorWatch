@@ -107,18 +107,30 @@ class ConfigurationTests(unittest.TestCase):
 
 
 class StatusTests(unittest.TestCase):
-    def test_motion_triggers_immediately_and_keeps_first_reason_until_rearmed(self):
+    def test_motion_warns_then_gap_escalates_and_triggers_only_once(self):
         with patch("doorwatch.server.time.monotonic", return_value=0) as clock:
             door = Door(ServerConfig("", "", hits=2, clear_seconds=4))
             receiver = Receiver(False)
-            door.observe(True)
-            self.assertEqual(door.status, "starting")
+            self.assertEqual(door.code, "black")
+            door.observe(False)
+            self.assertEqual(door.code, "green")
             door.observe("door")
+            warning = door.snapshot()
+            self.assertEqual(warning["code"], "yellow")
+            self.assertEqual(warning["status"], "clear")
+            self.assertEqual(warning["reason"], "door")
+            self.assertIsNone(warning["event_id"])
+            self.assertIsNone(warning["last_person_at"])
+            self.assertIsNone(receiver.update(warning))
+            door.observe("gap")
             first = door.snapshot()
+            self.assertEqual(first["code"], "red")
             self.assertEqual(first["status"], "person")
-            self.assertEqual(receiver.update(first), "door")
+            self.assertIsNotNone(first["event_id"])
+            self.assertIsNotNone(first["last_person_at"])
+            self.assertEqual(receiver.update(first), "gap")
             clock.return_value = 1
-            for signal in ("gap", True, True):
+            for signal in ("door", "gap", True, True):
                 door.observe(signal)
                 self.assertEqual(door.snapshot(), first)
                 self.assertIsNone(receiver.update(door.snapshot()))
@@ -134,6 +146,48 @@ class StatusTests(unittest.TestCase):
             self.assertEqual(receiver.update(door.snapshot()), "gap")
             door.observe(None)
             self.assertIsNone(door.reason)
+            self.assertEqual(door.code, "black")
+
+    def test_motion_cannot_mask_person_confirmation_or_extend_red(self):
+        with patch("doorwatch.server.time.monotonic", return_value=0) as clock:
+            door = Door(ServerConfig("", "", hits=2, clear_seconds=4))
+            for signal in ("door", True, "door"):
+                door.observe(signal)
+                self.assertEqual(door.code, "yellow")
+            door.observe(True)
+            self.assertEqual(door.code, "red")
+            self.assertEqual(door.reason, "person")
+            clock.return_value = 3
+            door.observe("door")
+            self.assertEqual(door.code, "red")
+            clock.return_value = 4
+            door.observe(False)
+            self.assertEqual(door.code, "yellow")
+            self.assertIsNone(door.event_id)
+            clock.return_value = 7
+            door.observe(False)
+            self.assertEqual(door.code, "green")
+            self.assertIsNone(door.reason)
+
+    def test_repeated_wind_only_warns_until_the_door_settles(self):
+        with patch("doorwatch.server.time.monotonic") as clock:
+            clock.return_value = 0
+            door = Door(ServerConfig("", "", clear_seconds=4))
+            for t in range(10):
+                clock.return_value = t
+                door.observe("door")
+                door.observe(False)
+                self.assertEqual(door.code, "yellow")
+                self.assertIsNone(door.last_person_at)
+                self.assertIsNone(door.event_id)
+            clock.return_value = 13
+            door.observe(False)
+            self.assertEqual(door.code, "green")
+            door.observe("door")
+            door.observe(None)
+            self.assertEqual(door.code, "black")
+            door.observe(False)
+            self.assertEqual(door.code, "green")
 
     def test_debounce_and_rearm(self):
         with patch("doorwatch.server.time.monotonic", return_value=0) as clock:
@@ -219,9 +273,14 @@ class ServiceTests(unittest.IsolatedAsyncioTestCase):
     async def test_demo_allows_named_motion(self):
         await self.start(demo=True)
         ws = await self.socket("")
-        await ws.receive_json(timeout=2)
+        self.assertEqual((await ws.receive_json(timeout=2))["code"], "green")
+        await ws.send_json({"type": "simulate", "reason": "door"})
+        warning = await ws.receive_json(timeout=2)
+        self.assertEqual(warning["code"], "yellow")
+        self.assertIsNone(warning["event_id"])
         await ws.send_json({"type": "simulate", "reason": "gap"})
         event = await ws.receive_json(timeout=2)
+        self.assertEqual(event["code"], "red")
         self.assertEqual(event["reason"], "gap")
         self.assertEqual(Receiver(True).update(event), "gap")
 
@@ -245,6 +304,7 @@ class ServiceTests(unittest.IsolatedAsyncioTestCase):
             {
                 "type",
                 "status",
+                "code",
                 "reason",
                 "demo",
                 "event_id",
@@ -273,8 +333,21 @@ class ServiceTests(unittest.IsolatedAsyncioTestCase):
             self.emit(True)
             self.emit(True)
             self.emit(None)
-            self.assertEqual((await ws.receive_json())["status"], "person")
-            self.assertEqual((await ws.receive_json())["status"], "offline")
+            self.assertEqual((await ws.receive_json())["code"], "red")
+            self.assertEqual((await ws.receive_json())["code"], "black")
+
+    async def test_stale_camera_triggers_black_and_recovers(self):
+        await self.start()
+        ws = await self.socket("secret")
+        async with asyncio.timeout(3):
+            while (await ws.receive_json())["code"] != "green":
+                pass
+            with patch("doorwatch.server.STALE_SECONDS", 0):
+                stale = await ws.receive_json()
+                self.assertEqual(stale["code"], "black")
+                self.assertEqual(stale["status"], "offline")
+            self.emit(False)
+            self.assertEqual((await ws.receive_json())["code"], "green")
 
     async def test_agent_stays_dry_unless_enabled(self):
         await self.start(layout="door_gap")
@@ -296,11 +369,14 @@ class ServiceTests(unittest.IsolatedAsyncioTestCase):
                     for number in (1, 2)
                 ]
                 ws = await self.socket("secret")
-                await ws.receive_json(timeout=2)
+                async with asyncio.timeout(3):
+                    while (await ws.receive_json())["code"] != "green":
+                        pass
                 self.assertEqual(self.options, {"motion_pixels": 2.0, "gap_area": 50})
                 self.emit("door")
-                await expect("door")
+                self.assertEqual((await ws.receive_json(timeout=2))["code"], "yellow")
                 self.emit("gap")
+                await expect("gap")
                 self.emit(True)
                 self.emit(True)
                 self.emit(None)
@@ -308,5 +384,5 @@ class ServiceTests(unittest.IsolatedAsyncioTestCase):
                 for agent in agents:
                     agent.cancel()
             self.assertEqual(
-                [c.args for c in react.call_args_list], [("door", 2), ("offline", 2)]
+                [c.args for c in react.call_args_list], [("gap", 2), ("offline", 2)]
             )

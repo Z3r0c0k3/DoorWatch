@@ -92,7 +92,7 @@ class ReleaseTests(unittest.TestCase):
             }
         ).encode()
 
-        def fetch(url, token, out, limit, binary=False):
+        def fetch(url, out, limit, binary=False):
             content = (
                 latest
                 if not binary
@@ -102,7 +102,6 @@ class ReleaseTests(unittest.TestCase):
 
         seen = []
         with (
-            patch.object(updates, "_token", return_value="not-a-secret"),
             patch.object(updates, "_get", side_effect=fetch),
             patch.object(updates, "platform_id", return_value="macos-arm64"),
             patch.object(sys, "frozen", True, create=True),
@@ -136,33 +135,18 @@ class ReleaseTests(unittest.TestCase):
         with patch.object(
             updates.http.client, "HTTPSConnection", return_value=connection
         ):
-            updates._get(
-                updates.API + "/assets/1", "test-token", io.BytesIO(), 10, binary=True
-            )
-            self.assertIn("Authorization", requests[0])
+            updates._get(updates.API + "/assets/1", io.BytesIO(), 10, binary=True)
+            self.assertNotIn("Authorization", requests[0])
             self.assertNotIn("Authorization", requests[1])
             first.getheader.return_value = "https://other.invalid/file"
             with self.assertRaises(ValueError):
                 updates._get(
                     updates.API + "/assets/1",
-                    "test-token",
                     io.BytesIO(),
                     10,
                     binary=True,
                 )
             self.assertEqual(len(requests), 3)
-
-    def test_os_keyring_only(self):
-        vault = Mock()
-        with patch.object(updates, "credential_store", return_value=vault):
-            with self.assertRaises(ValueError):
-                updates.save_token("bad\nsecret")
-            updates.save_token("a" * 32)
-            vault.set_password.assert_called_once_with(
-                updates.SERVICE, updates.REPOSITORY, "a" * 32
-            )
-            updates.save_token("")
-            vault.delete_password.assert_called_once()
 
 
 if __name__ == "__main__":

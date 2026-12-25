@@ -11,6 +11,7 @@ on:
       - "doorwatch/app.py"
       - "doorwatch/desktop.py"
       - "doorwatch/focus_*.py"
+      - "doorwatch/login.py"
       - "doorwatch/paths.py"
       - "doorwatch/release_key.py"
       - "doorwatch/replacement.py"
@@ -57,7 +58,7 @@ jobs:
       - name: Install desktop dependencies only
         run: uv sync --frozen --extra desktop --extra build --python "${{ steps.python.outputs.python-path }}"
       - name: Test the agent on the native runner
-        run: uv run --no-sync python -m unittest tests.test_agent tests.test_app tests.test_desktop tests.test_focus_windows tests.test_focus_macos tests.test_packaging tests.test_replacement tests.test_updates
+        run: uv run --no-sync python -m unittest tests.test_agent tests.test_app tests.test_desktop tests.test_focus_windows tests.test_focus_macos tests.test_login tests.test_packaging tests.test_replacement tests.test_updates
       - name: Ensure NSIS 3 is available
         if: runner.os == 'Windows'
         shell: pwsh

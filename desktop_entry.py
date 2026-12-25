@@ -36,10 +36,9 @@ def self_test():
         import win32process  # noqa: F401
         from windows_toasts import WindowsToaster  # noqa: F401
     if sys.platform in {"win32", "darwin"}:
-        from doorwatch.desktop import running_apps
+        from doorwatch.desktop import _platform_apps
 
-        assert isinstance(running_apps(), list)
-    updates.credential_store()
+        assert isinstance(_platform_apps().monitors(), list)
     if sys.stdout:
         print(f"DoorWatch {VERSION} OK")
 

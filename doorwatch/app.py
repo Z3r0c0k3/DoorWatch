@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
-from . import desktop
+from . import desktop, login
 from .agent import MODES, request_mode, run_agent
 from .agent_config import AgentConfig
 
@@ -26,78 +26,89 @@ GOLD = "#ffd378"
 ALERT = "#ff9191"
 FONT = "Apple SD Gothic Neo" if sys.platform == "darwin" else "맑은 고딕"
 CHECK_INTERVAL = 4 * 60 * 60 * 1000
-VISITS = {"door": "문 움직임", "gap": "문틈 변화", "person": "사람 감지"}
-EVENTS = {**VISITS, "mode": "자동 경계 전환", "offline": "연결 끊김"}
 SCREENS = {
     "none": "화면 유지",
     "switch": "데스크탑 이동" if sys.platform == "darwin" else "모든 창 최소화",
-    "focus": "지정 앱 앞으로",
+    "windows": "모니터별 창 배치",
+}
+COLORS = {
+    "green": "#27D393",
+    "yellow": "#FFCF43",
+    "red": "#E33E52",
+    "black": "#090C12",
+    "idle": BUTTON,
 }
 
 
 @dataclass(frozen=True)
 class Actions:
-    """One per-PC snapshot. The receiver never reads Tk variables."""
+    """Only an armed Code Red can run the saved screen protocol."""
 
     enabled: bool = False
-    door: str = "switch"
-    gap: str = "switch"
-    person: str = "switch"
-    notify: frozenset[str] = frozenset(EVENTS)
+    screen: str = "switch"
+    notify: bool = True
     space: int | None = None
-    app_id: str = ""
-    app_name: str = ""
+    targets: tuple[tuple[str, str, bool], ...] = ()
     fallback: bool = True
 
     def __post_init__(self):
-        if type(self.enabled) is not bool or type(self.fallback) is not bool:
-            raise ValueError("동작 설정을 확인하세요.")
+        if any(
+            type(flag) is not bool
+            for flag in (self.enabled, self.notify, self.fallback)
+        ):
+            raise ValueError("프로토콜 설정을 확인하세요.")
         if self.space is not None and (
             type(self.space) is not int or not 1 <= self.space <= 9
         ):
             raise ValueError("데스크탑은 1~9 중에서 선택하세요.")
-        for value in (self.app_id, self.app_name):
-            if not isinstance(value, str) or (value and not value.isprintable()):
-                raise ValueError("앱을 다시 선택하세요.")
-        if self.notify.difference(EVENTS):
-            raise ValueError("알림 설정을 확인하세요.")
-        for event in VISITS:
-            action = self.screen(event)
-            if action not in SCREENS:
-                raise ValueError("화면 동작을 확인하세요.")
-            if action == "focus" and not (
-                self.app_id.strip() and self.app_name.strip()
+        if self.screen not in SCREENS or len(self.targets) > 3:
+            raise ValueError("화면 동작과 모니터 수를 확인하세요.")
+        if self.screen == "windows" and not self.targets:
+            raise ValueError("모니터에 표시할 창을 선택하세요.")
+        screens, windows = set(), set()
+        for display, window, full in self.targets:
+            if (
+                not all(
+                    isinstance(k, str) and k.strip() and k.isprintable()
+                    for k in (display, window)
+                )
+                or type(full) is not bool
             ):
-                raise ValueError("목록을 새로고침한 뒤 앞으로 가져올 앱을 선택하세요.")
+                raise ValueError("모니터와 창을 다시 선택하세요.")
+            if display in screens or window in windows:
+                raise ValueError("각 모니터에 서로 다른 창을 선택하세요.")
+            screens.add(display)
+            windows.add(window)
 
     def as_dict(self):
         return {
-            **{key: self.screen(key) for key in VISITS},
-            "notify": sorted(self.notify),
-            "app_id": self.app_id,
-            "app_name": self.app_name,
-            "fallback": self.fallback,
+            "screen": self.screen,
+            "notify": self.notify,
             "space": self.space,
+            "targets": self.targets,
+            "fallback": self.fallback,
         }
 
-    def screen(self, event):
-        return getattr(self, event) if event in VISITS else "none"
-
-    def notifies(self, event):
-        return ("mode" if event in ("armed", "disarmed") else event) in self.notify
-
     async def run(self, event, default_space, owner_name=None, *, test=False):
-        screen, notify = self.screen(event), self.notifies(event)
-        if not (self.enabled or test) or (screen == "none" and not notify):
+        if not (self.enabled or test) or event not in (
+            "gap",
+            "person",
+            "armed",
+            "disarmed",
+            "offline",
+        ):
+            return ()
+        screen = self.screen if event in ("person", "gap") else "none"
+        if screen == "none" and not self.notify:
             return ()
         return await asyncio.to_thread(
             desktop.react,
             event,
             self.space or default_space,
             screen=screen,
-            app_id=self.app_id,
+            targets=self.targets,
             fallback=self.fallback,
-            notify=notify,
+            notify=self.notify,
             owner_name=owner_name,
             test=test,
         )
@@ -113,18 +124,37 @@ def preferences(path: Path):
     auto = data.get("auto_update") is True
     enabled = data.get("apply") is True
     if "actions" not in data:
-        return Actions(enabled), auto  # Legacy opt-in, with agent.toml's space.
+        return Actions(enabled), auto
     try:
-        if not isinstance(data["actions"], dict):
-            raise TypeError
         settings = data["actions"].copy()
-        if not isinstance(settings["notify"], list) or not all(
-            k in settings for k in VISITS
+        if "screen" in settings:
+            if not isinstance(settings["targets"], list):
+                raise TypeError
+            settings["targets"] = tuple(tuple(t) for t in settings["targets"])
+            return Actions(enabled=enabled, **settings), auto
+        # v0.3 had one setting per signal. Never guess a particular window
+        # from a previously saved application path.
+        old = [settings[k] for k in ("gap", "person", "door")]
+        alerts = settings["notify"]
+        if (
+            not all(kind in ("focus", "switch", "none") for kind in old)
+            or not isinstance(alerts, list)
+            or any(
+                n not in ("gap", "person", "door", "mode", "offline") for n in alerts
+            )
         ):
-            raise TypeError
-        settings["notify"] = frozenset(settings["notify"])
-        return Actions(enabled=enabled, **settings), auto
-    except (KeyError, TypeError, ValueError):
+            raise ValueError
+        fallback = settings["fallback"]
+        switch = "switch" in old[:2] or (fallback and "focus" in old[:2])
+        return Actions(
+            enabled,
+            "switch" if switch else "none",
+            bool(alerts),
+            settings["space"],
+            (),
+            fallback,
+        ), auto
+    except (AttributeError, KeyError, TypeError, ValueError):
         return Actions(), auto
 
 
@@ -176,20 +206,39 @@ def save_agent(path, fields):
     write_private(path, text, AgentConfig.load)
 
 
+def code_of(state):
+    if not state or state["status"] in ("starting", "offline"):
+        return "black"
+    if not state.get("armed", True):
+        return "idle"
+    if state.get("reason") == "door":
+        return "yellow"
+    if state.get("code") in COLORS:
+        return state["code"]
+    return "red" if state["status"] == "person" else "green"
+
+
 def describe(state):
     if state is None:
-        return "연결 대기", MUTED, "방문 카메라 확인 대기", "토스 프론트 확인 대기"
-    status = state["status"]
-    armed = state.get("armed", True)
-    title, color = ("경계 중", MINT) if armed else ("경계 해제", GOLD)
-    if status == "person" and armed:
-        title = {"door": "문 움직임", "gap": "문틈 변화"}.get(
-            state.get("reason"), "사람 감지"
+        return (
+            "Code Black  ·  연결 대기",
+            TEXT,
+            "방문 카메라 확인 대기",
+            "토스 프론트 확인 대기",
         )
-        color = ALERT
-    camera = {"offline": "연결 끊김", "starting": "준비 중"}.get(status, "정상")
-    if status == "offline":
-        color = ALERT
+    code = code_of(state)
+    camera = {"offline": "연결 끊김", "starting": "준비 중"}.get(
+        state["status"], "정상"
+    )
+    title = {
+        "black": "Code Black  ·  카메라 " + camera,
+        "red": "Code Red  ·  "
+        + ("문틈 변화" if state.get("reason") == "gap" else "사람 감지"),
+        "yellow": "Code Yellow  ·  문 움직임",
+        "green": "Code Green  ·  정상",
+        "idle": "경계 해제",
+    }[code]
+    color = BACKGROUND if code in ("green", "yellow") else TEXT
     front = "연결 안 됨"
     if state.get("front_online"):
         front = "얼굴 미등록"
@@ -390,11 +439,11 @@ class App:
         ]
         for page, name in zip(
             (self.control, self.behavior, self.settings, self.update),
-            ("경계 제어", "감지 시 동작", "PC 연결", "업데이트"),
+            ("경계 제어", "프로토콜", "PC 연결", "업데이트"),
             strict=True,
         ):
             self.tabs.add(page, text=name)
-        root.minsize(580, 445)
+        root.minsize(680, 505)
 
     def label(self, parent, text, color=MUTED, size=10, bold=False):
         return tk.Label(
@@ -466,7 +515,10 @@ class App:
 
     def control_page(self):
         page = self.control
-        self.headline = self.line(page, "연결 대기", MUTED, 24, True)
+        self.headline = self.line(page, "연결 대기", MUTED, 19, True, margin=14)
+        self.headline.config(
+            padx=14, pady=14, highlightthickness=1, highlightbackground=MUTED
+        )
         row = self.row(page, 23)
         self.camera = self.label(row, "방문 카메라 확인 대기")
         self.camera.pack(side="left")
@@ -479,88 +531,98 @@ class App:
             for mode, label in {**MODES, "auto": "얼굴 자동"}.items()
         }
         self.notice = self.line(
-            page, "PC 연결 탭에서 서버 주소와 연결 코드를 설정하세요.", margin=22
+            page, "PC 연결 탭에서 서버 주소와 공통 비밀번호로 로그인하세요.", margin=22
         )
-        self.line(page, "이 PC의 감지 동작", TEXT, 11, True)
+        self.line(page, "이 PC의 프로토콜", TEXT, 11, True)
         self.action_summary = self.line(page, "", margin=10)
         self.button(
             self.row(page, 0),
-            "감지 시 동작 설정",
+            "프로토콜 설정",
             lambda: self.tabs.select(self.behavior),
         )
         self.summarize()
         self.render(None)
 
     def summarize(self):
-        if not self.actions.enabled:
-            self.action_summary.config(text="꺼짐  ·  상태만 표시합니다.", fg=GOLD)
+        plan = self.actions
+        if not plan.enabled:
+            self.action_summary.config(
+                text="꺼짐  ·  이 PC에서는 상태만 표시합니다.", fg=GOLD
+            )
             return
-
-        def label(event):
-            kind = self.actions.screen(event)
-            value = self.actions.app_name if kind == "focus" else SCREENS[kind]
-            if kind == "none":
-                value = "알림만" if self.actions.notifies(event) else "동작 없음"
-            return f"{VISITS[event]} → {value}"
-
-        self.action_summary.config(text="    ".join(map(label, VISITS)), fg=MINT)
+        label = SCREENS[plan.screen]
+        if plan.screen == "windows":
+            label += f"  {len(plan.targets)}개"
+        notify = "알림 켜짐" if plan.notify else "알림 꺼짐"
+        self.action_summary.config(
+            text=f"Code Red  →  {label}    ·    {notify}", fg=MINT
+        )
 
     def actions_page(self):
         page = self.behavior
-        self.dirty = False
-        self.apps_loaded = False
-        self.testing = False
-        self.line(page, "감지 시 동작", TEXT, 15, True)
-        ttk.Checkbutton(
+        self.dirty = self.testing = self.apps_loaded = False
+        self.line(page, "Code Red 프로토콜", TEXT, 15, True)
+        self.line(
             page,
-            text="이 PC에서 아래 동작 사용",
-            variable=self.prefs["apply"],
-            command=self.edited,
-        ).pack(anchor="w", pady=(0, 12))
-        table = self.row(page, 14)
-        table.columnconfigure(1, weight=1)
-        for col, label in enumerate(("감지 유형", "화면 동작", "알림", "동작 테스트")):
-            self.label(table, label).grid(
-                row=0,
-                column=col,
-                sticky="w" if col < 2 else "",
-                padx=(0, 12 if col < 3 else 0),
-                pady=(0, 3),
-            )
-        self.screens, self.notifications, self.test_buttons = {}, {}, []
-        for i, (event, label) in enumerate(VISITS.items(), 1):
-            self.label(table, label, TEXT, 10, True).grid(
-                row=i, column=0, sticky="w", padx=(0, 18)
-            )
-            combo = ttk.Combobox(
-                table, state="readonly", width=16, values=list(SCREENS.values())
-            )
-            combo.current(list(SCREENS).index(self.actions.screen(event)))
-            combo.grid(row=i, column=1, sticky="ew", padx=(0, 16), pady=3)
-            combo.bind("<<ComboboxSelected>>", self.edited)
-            self.screens[event] = combo
-            variable = tk.BooleanVar(self.root, value=self.actions.notifies(event))
-            self.notifications[event] = variable
-            ttk.Checkbutton(table, variable=variable, command=self.edited).grid(
-                row=i, column=2, padx=(8, 19)
-            )
-            button = ttk.Button(
-                table, text="테스트", width=7, command=lambda e=event: self.test(e)
-            )
-            button.grid(row=i, column=3, sticky="ew", pady=3)
-            self.test_buttons.append(button)
-        self.line(page, "앞으로 가져올 앱", TEXT, 11, True)
-        row = self.row(page, 7)
-        self.target = ttk.Combobox(row, width=26, state="readonly")
-        self.target.pack(side="left", fill="x", expand=True, padx=(0, 8))
-        self.target.bind("<<ComboboxSelected>>", self.edited)
-        self.refresh = self.button(row, "목록 새로고침", self.refresh_apps)
-        self.apps = []
-        self.show_apps([], self.actions.app_name, self.actions.app_id)
+            "문틈 변화 또는 사람이 감지되면 한 번 실행합니다. 문 흔들림은 Yellow로만 표시합니다.",
+            margin=12,
+        )
+        row = self.row(page, 10)
+        for flag, text, value in (
+            ("apply", "이 PC에서 프로토콜 사용", self.actions.enabled),
+            ("notify", "시스템 알림", self.actions.notify),
+        ):
+            self.prefs[flag] = tk.BooleanVar(self.root, value=value)
+            ttk.Checkbutton(
+                row, text=text, variable=self.prefs[flag], command=self.edited
+            ).pack(side="left", padx=(0, 20))
+        row = self.row(page, 14)
+        self.label(row, "화면 동작", TEXT, 10, True).pack(side="left", padx=(0, 14))
+        self.screen = ttk.Combobox(
+            row, state="readonly", width=18, values=list(SCREENS.values())
+        )
+        self.screen.current(list(SCREENS).index(self.actions.screen))
+        self.screen.pack(side="left", fill="x", expand=True, padx=(0, 8))
+        self.screen.bind("<<ComboboxSelected>>", self.edited)
+        self.refresh = self.button(row, "창 새로고침", self.refresh_windows)
+        grid = self.row(page, 4)
+        grid.columnconfigure(1, weight=1)
+        for i, title in enumerate(("모니터", "열려 있는 창  ·  최대 3개", "전체화면")):
+            self.label(grid, title).grid(row=0, column=i, sticky="w", pady=(0, 4))
+        self.rows = []
+        for i in range(3):
+            monitor = ttk.Combobox(grid, state="readonly", width=15)
+            window = ttk.Combobox(grid, state="readonly", width=29)
+            full = tk.BooleanVar(self.root, value=True)
+            check = ttk.Checkbutton(grid, variable=full, command=self.edited)
+            for j, widget in enumerate((monitor, window, check)):
+                widget.grid(
+                    row=i + 1,
+                    column=j,
+                    sticky="ew" if j < 2 else "",
+                    padx=(0, 8),
+                    pady=4,
+                )
+                if j < 2:
+                    widget.bind("<<ComboboxSelected>>", self.edited)
+            self.rows.append((monitor, window, full, check))
+        self.monitor_list, self.window_list = [], []
+        self.show_catalog([], [], self.actions.targets)
+        self.detail = self.line(
+            page, "창을 닫거나 앱을 다시 실행하면 창을 다시 선택하세요.", margin=9
+        )
         self.space = tk.StringVar(self.root, value=str(self.actions.space or 1))
+        self.fallback = tk.BooleanVar(self.root, value=self.actions.fallback)
+        row = self.row(page, 10)
+        self.fallback_check = ttk.Checkbutton(
+            row,
+            text=f"창 배치 실패 시 {SCREENS['switch']}",
+            variable=self.fallback,
+            command=self.edited,
+        )
+        self.fallback_check.pack(side="left")
         if sys.platform == "darwin":
-            row = self.row(page, 7)
-            self.label(row, "이동할 데스크탑", TEXT).pack(side="left")
+            self.label(row, "데스크탑 번호").pack(side="left", padx=(15, 6))
             spaces = ttk.Combobox(
                 row,
                 width=3,
@@ -568,97 +630,129 @@ class App:
                 textvariable=self.space,
                 values=list(range(1, 10)),
             )
-            spaces.pack(side="left", padx=10)
+            spaces.pack(side="left")
             spaces.bind("<<ComboboxSelected>>", self.edited)
-            self.label(row, "Mission Control에서 Control + 번호를 켜세요.").pack(
-                side="left"
-            )
-        self.fallback = tk.BooleanVar(self.root, value=self.actions.fallback)
-        ttk.Checkbutton(
-            page,
-            text=f"지정 앱 전환에 실패하면 {SCREENS['switch']}",
-            variable=self.fallback,
-            command=self.edited,
-        ).pack(anchor="w", pady=(0, 12))
-        row = self.row(page, 15)
-        for event in ("mode", "offline"):
-            variable = tk.BooleanVar(self.root, value=self.actions.notifies(event))
-            self.notifications[event] = variable
-            ttk.Checkbutton(
-                row,
-                text=EVENTS[event] + " 알림",
-                variable=variable,
-                command=self.edited,
-            ).pack(side="left", padx=(0, 20))
-        row = self.row(page, 0)
+        row = self.row(page, 8)
         self.button(row, "설정 저장", self.save_actions, primary=True)
-        self.action_note = self.label(
-            row, "테스트는 저장 전에도 이 PC에서 실제로 실행됩니다."
-        )
-        self.action_note.config(wraplength=350)
-        self.action_note.pack(side="left", padx=(6, 0), fill="x", expand=True)
+        self.test_button = self.button(row, "테스트", self.test)
+        self.action_note = self.label(row, "저장 후 다음 경보부터 적용됩니다.")
+        self.action_note.config(wraplength=320)
+        self.action_note.pack(side="left", padx=(4, 0), fill="x", expand=True)
+        self.configure_rows()
         self.tabs.bind("<<NotebookTabChanged>>", self.open_actions, add="+")
+
+    def selected_screen(self):
+        return list(SCREENS)[self.screen.current()]
+
+    def configure_rows(self):
+        active = self.selected_screen() == "windows"
+        for monitor, window, _, check in self.rows:
+            monitor.configure(state="readonly" if active else "disabled")
+            window.configure(state="readonly" if active else "disabled")
+            check.configure(state="normal" if active else "disabled")
+        self.fallback_check.configure(state="normal" if active else "disabled")
+        if active:
+            self.open_actions()
 
     def edited(self, event=None):
         self.dirty = True
-        self.action_note.config(text="저장하면 다음 감지부터 적용됩니다.", fg=GOLD)
+        self.configure_rows()
+        for monitor, window, _, _ in self.rows:
+            if event and event.widget is window:
+                self.detail.config(
+                    text=window.get() if window.current() > 0 else "창을 선택하세요.",
+                    fg=MUTED,
+                )
+        self.action_note.config(text="변경한 설정을 저장하세요.", fg=GOLD)
 
     def open_actions(self, event=None):
-        if self.tabs.select() == str(self.behavior) and not self.apps_loaded:
-            self.refresh_apps()
+        if (
+            self.tabs.select() == str(self.behavior)
+            and self.selected_screen() == "windows"
+            and not self.apps_loaded
+        ):
+            self.refresh_windows()
 
-    def selected_app(self):
-        index = self.target.current()
-        return self.apps[index] if 0 < index < len(self.apps) else ("", "")
+    def selections(self):
+        return [
+            (
+                self.monitor_list[m.current()][0],
+                self.window_list[w.current()][0],
+                full.get(),
+            )
+            for m, w, full, _ in self.rows
+        ]
 
-    def show_apps(self, choices, name, app_id):
-        # Keep a saved target even when its process has exited.
-        self.apps = [("", ""), *choices]
-        labels = ["실행 중인 앱 선택"]
-        selected = 0
-        for index, (title, identifier) in enumerate(choices, 1):
-            if identifier == app_id:
-                selected = index
-            if sum(other == title for other, _ in choices) > 1:
-                title = f"{title}  ({identifier})"
-            labels.append(title)
-        if app_id and not selected:
-            selected = len(self.apps)
-            self.apps.append((name, app_id))
-            labels.append(name + ("  ·  미실행" if self.apps_loaded else ""))
-        self.target.configure(values=labels)
-        self.target.current(selected)
+    def show_catalog(self, monitors, windows, selected):
+        self.current_monitors = {key for key, _ in monitors}
+        self.current_windows = {key for key, _ in windows}
+        self.monitor_list = [("", "선택 안 함"), *monitors]
+        self.window_list = [("", "창 선택"), *windows]
+        for i, (monitor, window, _) in enumerate(selected, 1):
+            if monitor and monitor not in dict(self.monitor_list):
+                self.monitor_list.append((monitor, f"이전 화면 {i} · 끊김"))
+            if window and window not in dict(self.window_list):
+                self.window_list.append((window, f"이전 창 {i} · 다시 선택"))
+        for i, (m, w, full, _) in enumerate(self.rows):
+            a, b, c = selected[i] if i < len(selected) else ("", "", True)
+            for box, items, value in (
+                (m, self.monitor_list, a),
+                (w, self.window_list, b),
+            ):
+                box.configure(values=[v for _, v in items])
+                box.current([k for k, _ in items].index(value))
+            if not a and not b and i < len(monitors):
+                m.current(i + 1)
+            full.set(c)
 
-    def refresh_apps(self):
+    def refresh_windows(self):
         if self.refresh.instate(["disabled"]):
             return
         self.refresh.configure(state="disabled")
+        self.detail.config(text="모니터와 창을 확인하는 중…", fg=MUTED)
 
-        def done(choices):
+        def done(catalog):
             self.refresh.configure(state="normal")
             self.apps_loaded = True
-            self.show_apps(choices, *self.selected_app())
-            if not choices:
-                self.action_note.config(
-                    text="대상 앱을 열고 목록을 새로고침하세요.", fg=GOLD
-                )
+            monitors, windows = catalog
+            old = self.selections()
+            self.show_catalog(monitors, windows, old)
+            missing = any(
+                w and (m not in self.current_monitors or w not in self.current_windows)
+                for m, w, _ in old
+            )
+            self.detail.config(
+                text="연결이 끊긴 화면이나 닫힌 창을 다시 선택하세요."
+                if missing
+                else f"모니터 {len(monitors)}대  ·  창 {len(windows)}개  ·  창을 다시 열면 재선택이 필요합니다.",
+                fg=GOLD if missing else MUTED,
+            )
 
         def failed(error):
             self.refresh.configure(state="normal")
-            self.action_note.config(text=error, fg=ALERT)
+            self.detail.config(text=error, fg=ALERT)
 
-        self.jobs.submit(asyncio.to_thread(desktop.running_apps), done, failed)
+        self.jobs.submit(asyncio.to_thread(desktop.window_catalog), done, failed)
 
     def draft(self):
-        name, identifier = self.selected_app()
+        targets = ()
+        screen = self.selected_screen()
+        if screen == "windows":
+            if not self.apps_loaded:
+                raise ValueError("창 새로고침 후 모니터와 창을 지정하세요.")
+            targets = tuple(t for t in self.selections() if t[1])
+            if any(
+                m not in self.current_monitors or w not in self.current_windows
+                for m, w, _ in targets
+            ):
+                raise ValueError("연결이 끊긴 화면이나 닫힌 창을 다시 선택하세요.")
         return Actions(
-            enabled=self.prefs["apply"].get(),
-            **{k: list(SCREENS)[v.current()] for k, v in self.screens.items()},
-            notify=frozenset(k for k, v in self.notifications.items() if v.get()),
-            space=int(self.space.get()) if sys.platform == "darwin" else None,
-            app_name=name,
-            app_id=identifier,
-            fallback=self.fallback.get(),
+            self.prefs["apply"].get(),
+            screen,
+            self.prefs["notify"].get(),
+            int(self.space.get()) if sys.platform == "darwin" else None,
+            targets,
+            self.fallback.get(),
         )
 
     def save_actions(self):
@@ -677,16 +771,13 @@ class App:
         self.actions = draft
         self.summarize()
         self.action_note.config(
-            text="저장됨  ·  "
-            + (
-                "다음 감지부터 적용됩니다."
-                if draft.enabled
-                else "동작 사용이 꺼져 있습니다."
-            ),
+            text="저장됨  ·  다음 Code Red부터 적용됩니다."
+            if draft.enabled
+            else "저장됨  ·  프로토콜 사용이 꺼져 있습니다.",
             fg=MINT if draft.enabled else GOLD,
         )
 
-    def test(self, event):
+    def test(self):
         if self.testing:
             return
         try:
@@ -694,53 +785,50 @@ class App:
         except ValueError as exc:
             self.action_note.config(text=str(exc), fg=ALERT)
             return
-        kind = draft.screen(event)
-        steps = []
-        if kind == "focus":
-            steps.append(f"{draft.app_name} 앞으로 가져오기")
-            if draft.fallback:
-                steps[-1] += f" (실패 시 {SCREENS['switch']})"
-        elif kind == "switch":
-            steps.append(
-                SCREENS[kind] if draft.space is None else f"데스크탑 {draft.space} 이동"
-            )
-        if draft.notifies(event):
-            steps.append("시스템 알림")
-        if not steps:
-            self.action_note.config(
-                text="화면 유지와 알림 끄기가 선택돼 실행할 동작이 없습니다.", fg=MUTED
-            )
+        if draft.screen == "none" and not draft.notify:
+            self.action_note.config(text="실행할 동작이 없습니다.", fg=MUTED)
             return
+        steps = [SCREENS[draft.screen]]
+        if draft.screen == "windows":
+            steps[0] += f" ({len(draft.targets)}개)"
+            if draft.fallback:
+                steps.append("실패 시 " + SCREENS["switch"])
+        if draft.notify:
+            steps.append("시스템 알림")
         if not messagebox.askokcancel(
-            f"{VISITS[event]} 테스트",
+            "Code Red 테스트",
             f"이 PC에서 지금 실행할까요?\n\n{' · '.join(steps)}\n\n다른 기기와 경계 모드에는 영향이 없습니다.",
             parent=self.root,
         ):
             return
         self.testing = True
-        for button in self.test_buttons:
-            button.configure(state="disabled")
+        self.test_button.configure(state="disabled")
         self.action_note.config(text="테스트 실행 중…", fg=MUTED)
 
         def finish(issues):
             self.testing = False
-            for button in self.test_buttons:
-                button.configure(state="normal")
+            self.test_button.configure(state="normal")
             self.action_note.config(
                 text=" · ".join(issues)
                 if issues
-                else "테스트 요청 완료  ·  실제 동작을 확인하세요.",
+                else "테스트 완료  ·  실제 화면을 확인하세요.",
                 fg=GOLD if issues else MINT,
             )
 
         self.jobs.submit(
-            draft.run(event, 1, test=True), finish, lambda msg: finish([msg])
+            draft.run("person", 1, test=True), finish, lambda msg: finish([msg])
         )
 
     def render(self, state):
         self.state = state
         text, color, camera, front = describe(state)
-        self.headline.config(text=text, fg=color)
+        if state is None and not self.config:
+            text = "서버 연결 설정 필요"
+        self.headline.config(
+            text=text,
+            fg=color,
+            bg=COLORS[code_of(state)] if state or self.config else BUTTON,
+        )
         self.camera.config(
             text=camera, fg=ALERT if (state or {}).get("status") == "offline" else MUTED
         )
@@ -831,45 +919,110 @@ class App:
 
     def settings_page(self):
         page = self.settings
-        self.line(page, "DoorWatch 서버 연결", TEXT, 15, True)
+        self.line(page, "DoorWatch 로그인", TEXT, 15, True)
         self.line(
             page,
-            "서버에서 발급한 agent.toml을 불러오거나 연결 정보를 입력하세요.",
-            margin=15,
+            "브라우저와 토스 프론트에서 사용하는 공통 비밀번호로 연결합니다.",
+            margin=16,
         )
-        self.fields = {}
-        for key, name, value in (
-            ("url", "서버 주소", ""),
-            ("token", "연결 코드", ""),
-            ("space", "데스크탑 (1~9)", "1"),
-            ("ca_file", "CA 파일 (선택)", ""),
+        self.address = tk.StringVar(self.root)
+        self.password = tk.StringVar(self.root)
+        self.login_widgets = []
+        for label, variable in (
+            ("서버 IP", self.address),
+            ("공통 비밀번호", self.password),
         ):
-            self.fields[key] = var = tk.StringVar(self.root, value=value)
-            if key == "space":
-                continue
-            row = self.row(page, 8)
-            label = self.label(row, name, TEXT)
-            label.configure(width=14)
-            label.pack(side="left")
-            ttk.Entry(
-                row, textvariable=var, show="●" if key == "token" else "", width=29
-            ).pack(side="left", fill="x", expand=True)
-            if key == "ca_file":
-                self.button(row, "찾기", self.choose_ca)
+            row = self.row(page, 9)
+            name = self.label(row, label, TEXT)
+            name.configure(width=13)
+            name.pack(side="left")
+            entry = ttk.Entry(
+                row,
+                textvariable=variable,
+                width=27,
+                show="●" if variable is self.password else "",
+            )
+            entry.pack(side="left", fill="x", expand=True)
+            entry.bind("<Return>", lambda _: self.sign_in())
+            self.login_widgets.append(entry)
         self.line(
             page,
-            "주소는 wss://서버주소:8765/ws 형식으로 입력하세요. 내부망의 ws:// 주소도 지원합니다.",
-            margin=13,
+            "예시  192.168.0.20   ·   HTTPS 8767\n서버에서 표시한 인증서 지문을 확인한 뒤 비밀번호를 전송합니다.",
+            margin=16,
         )
         row = self.row(page)
-        self.button(row, "저장하고 연결", self.save_connection, primary=True)
-        self.button(row, "agent.toml 불러오기", self.choose)
-        self.saved = self.line(page, "")
+        self.login_widgets.extend(
+            (
+                self.button(row, "로그인", self.sign_in, primary=True),
+                self.button(row, "agent.toml 불러오기", self.choose),
+            )
+        )
+        self.saved = self.line(page, "기존 연결 파일도 사용할 수 있습니다.")
 
-    def choose_ca(self):
-        path = filedialog.askopenfilename(parent=self.root, title="CA 인증서 파일 선택")
-        if path:
-            self.fields["ca_file"].set(path)
+    def sign_in(self):
+        if self.login_widgets[0].instate(["disabled"]):
+            return
+        try:
+            ip = login.endpoint(self.address.get())
+        except ValueError as exc:
+            self.saved.config(text=str(exc), fg=ALERT)
+            return
+        password = self.password.get()
+        if not password:
+            self.saved.config(text="공통 비밀번호를 입력하세요.", fg=ALERT)
+            return
+        self.password.set("")
+        self.saved.config(text="서버 인증서를 확인하고 있습니다…", fg=MUTED)
+        for widget in self.login_widgets:
+            widget.configure(state="disabled")
+
+        def finish(message, color=ALERT):
+            for widget in self.login_widgets:
+                widget.configure(state="normal")
+            self.saved.config(text=message, fg=color)
+
+        def verify(pem):
+            if self.closing:
+                return
+            digest = login.fingerprint(pem)
+            if not messagebox.askokcancel(
+                "서버 인증서 확인",
+                f"https://{ip}:8767\n\nSHA-256\n{digest}\n\n"
+                "서버에서 표시한 지문과 모두 일치할 때만 확인을 누르세요.",
+                parent=self.root,
+                default=messagebox.CANCEL,
+            ):
+                finish("로그인을 취소했습니다. 기존 연결은 유지됩니다.", MUTED)
+                return
+            self.saved.config(text="로그인 중…", fg=MUTED)
+
+            def issued(token):
+                if self.closing:
+                    return
+                # Persist the new public certificate first. A failed token save
+                # must leave the old configuration and its trust anchor intact.
+                cert = self.agent_path.with_name(f"server-{digest}.pem")
+                try:
+                    write_private(cert, pem)
+                    save_agent(
+                        self.agent_path,
+                        {
+                            "url": f"wss://{ip}:8767/ws",
+                            "token": token,
+                            "space": str(self.config.space if self.config else 1),
+                            "ca_file": str(cert),
+                        },
+                    )
+                except (ValueError, OSError):
+                    finish("연결 정보를 저장할 수 없습니다. 설정 폴더를 확인하세요.")
+                    return
+                finish("로그인했습니다.", MINT)
+                self.load_connection()
+                self.tabs.select(self.control)
+
+            self.jobs.submit(login.login(ip, pem, password), issued, finish)
+
+        self.jobs.submit(asyncio.to_thread(login.inspect_server, ip), verify, finish)
 
     def choose(self):
         path = filedialog.askopenfilename(
@@ -881,43 +1034,41 @@ class App:
             self.load_connection(Path(path))
 
     def load_connection(self, imported=None):
-        path = imported or self.agent_path
         try:
-            fields = agent_settings(path)
+            fields = agent_settings(imported or self.agent_path)
+            if imported:
+                if not messagebox.askokcancel(
+                    "기존 연결 가져오기",
+                    f"{fields['url']}\n\n이 파일의 연결 정보를 저장하고 연결할까요?",
+                    parent=self.root,
+                ):
+                    return
+                save_agent(self.agent_path, fields)
         except (ValueError, OSError):
             self.tabs.select(self.settings)
             self.saved.config(
-                text="agent.toml의 주소와 연결 코드를 확인하세요.", fg=ALERT
+                text="agent.toml의 주소, 연결 코드, 인증서 경로와 폴더 권한을 확인하세요.",
+                fg=ALERT,
             )
             return
-        for key, value in fields.items():
-            self.fields[key].set(value)
-        if imported:
-            self.saved.config(text="설정을 불러왔습니다. 확인 후 저장하세요.", fg=MINT)
-        else:
-            self.config = AgentConfig(
-                fields["url"],
-                fields["token"],
-                int(fields["space"]),
-                fields["ca_file"] or None,
-            )
-            if self.actions.space is None and not self.dirty:
-                self.space.set(fields["space"])
-            self.summarize()
-            self.connect()
-
-    def save_connection(self):
         try:
-            save_agent(self.agent_path, {k: v.get() for k, v in self.fields.items()})
-        except ValueError as exc:
-            self.saved.config(text=str(exc), fg=ALERT)
-            return
-        except OSError:
-            self.saved.config(text="설정 폴더와 인증서 경로를 확인하세요.", fg=ALERT)
-            return
-        self.saved.config(text="설정을 저장했습니다.", fg=MINT)
-        self.load_connection()
-        self.tabs.select(self.control)
+            self.address.set(login.endpoint(fields["url"]))
+        except ValueError:
+            self.address.set("")
+        self.password.set("")
+        self.config = AgentConfig(
+            fields["url"],
+            fields["token"],
+            int(fields["space"]),
+            fields["ca_file"] or None,
+        )
+        if self.actions.space is None and not self.dirty:
+            self.space.set(fields["space"])
+        self.saved.config(text=f"저장된 서버  ·  {fields['url']}", fg=MINT)
+        self.summarize()
+        self.connect()
+        if imported:
+            self.tabs.select(self.control)
 
     def update_page(self, version):
         page = self.update
@@ -944,56 +1095,7 @@ class App:
                 fg=GOLD,
             )
             self.link.config(text="이전 버전으로 복구됨", fg=GOLD)
-        self.line(page, "비공개 저장소 인증", TEXT, 11, True)
-        self.line(
-            page,
-            "GitHub CLI에 로그인하거나 DoorWatch 저장소의 콘텐츠 읽기 전용 토큰을 저장하세요.",
-        )
-        row = self.row(page)
-        self.token = tk.StringVar(self.root)
-        ttk.Entry(row, textvariable=self.token, show="●", width=26).pack(
-            side="left", fill="x", expand=True, padx=(0, 8)
-        )
-        self.store_token = self.button(row, "토큰 저장", self.save_token)
-        self.clear_token = self.button(
-            row, "삭제", lambda: self.save_token(remove=True)
-        )
-        self.auth = self.line(page, "")
-        self.tabs.bind("<<NotebookTabChanged>>", self.inspect_auth, add="+")
-
-    def inspect_auth(self, event=None):
-        if self.tabs.select() == str(self.update):
-            self.jobs.submit(
-                asyncio.to_thread(self.updates.has_token),
-                lambda ok: self.auth.config(
-                    text="인증 정보 사용 가능" if ok else "인증 정보를 확인하세요.",
-                    fg=MUTED,
-                ),
-                lambda error: self.auth.config(text=error, fg=GOLD),
-            )
-
-    def save_token(self, remove=False):
-        token = "" if remove else self.token.get().strip()
-        self.token.set("")
-        if not token and not remove:
-            self.auth.config(text="저장할 GitHub 토큰을 입력하세요.", fg=GOLD)
-            return
-        for button in (self.store_token, self.clear_token):
-            button.configure(state="disabled")
-
-        def finish(error=None):
-            for button in (self.store_token, self.clear_token):
-                button.configure(state="normal")
-            text = (
-                "앱에 저장한 토큰을 삭제했습니다." if remove else "토큰을 저장했습니다."
-            )
-            self.auth.config(text=error or text, fg=ALERT if error else MINT)
-
-        self.jobs.submit(
-            asyncio.to_thread(self.updates.save_token, token),
-            lambda _: finish(),
-            finish,
-        )
+        self.line(page, "공개 릴리스에서 업데이트 서명과 파일 무결성을 검사합니다.")
 
     def auto_update(self):
         if self.prefs["auto_update"].get() and not self.rolled_back:

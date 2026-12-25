@@ -39,7 +39,7 @@ internal class DoorWatchFaceTemplate private constructor(private val vector: Flo
         }
     }
 
-    class Enrollment {
+    class Enrollment(private val required: Int = REQUIRED) {
         private val samples = mutableListOf<DoorWatchFaceTemplate>()
         val count get() = samples.size
 
@@ -49,7 +49,7 @@ internal class DoorWatchFaceTemplate private constructor(private val vector: Flo
                 return null
             }
             samples += sample
-            if (count < REQUIRED) return null
+            if (count < required) return null
             val sum = FloatArray(DIMENSIONS)
             for (item in samples) for (i in sum.indices) sum[i] += item.vector[i]
             samples.clear()

@@ -13,6 +13,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 internal val LocalDoorWatch = staticCompositionLocalOf<DoorWatch?> { null }
@@ -39,7 +41,10 @@ internal class DoorWatch(private val context: Context) {
     var toast by mutableStateOf<String?>(null)
     private var match: Boolean? = null
     private var sampledAt = 0L
+    // A poll started before the user taps a mode must not overwrite its response.
+    private val requests = Mutex()
 
+    val code get() = if (problem != null) DoorWatchCode.BLACK else status?.code
     val label get() = when {
         !ready -> "준비 중"
         problem != null -> "연결 오류"
@@ -104,19 +109,31 @@ internal class DoorWatch(private val context: Context) {
     }
 
     fun disconnected(message: String? = null) {
+        if (message == null) toast = null
+        else if (problem == null) toast = "Code Black · 서버 연결 확인 필요"
         status = null
         problem = message
-        toast = null
         resetSample()
     }
 
-    suspend fun report(active: DoorWatchClient) {
+    suspend fun report(active: DoorWatchClient) = requests.withLock {
+        if (active !== client) return@withLock
         val now = SystemClock.elapsedRealtime()
         val present = match.takeIf { monitoring && now - sampledAt <= 2_000L }
         val enrolled = registered
         val next = withContext(Dispatchers.IO) { active.poll(present, enrolled) }
-        if (active !== client) return
-        next.notification(status)?.let { toast = it }
+        if (active === client) accept(next)
+    }
+
+    suspend fun setMode(mode: String) = requests.withLock {
+        val active = checkNotNull(client)
+        val next = withContext(Dispatchers.IO) { active.setMode(mode) }
+        if (active === client) accept(next)
+    }
+
+    private fun accept(next: DoorWatchStatus) {
+        val message = next.notice(status, code)
+        if (message != null || next.code != code || status?.modeEvent != next.modeEvent) toast = message
         if (next.mode != "auto" && !enrolling) resetSample()
         status = next
         problem = null

@@ -38,7 +38,7 @@ port = 8765
 token = "{token}"
 owner_name = "사용자"  # 자동 전환 알림에 사용할 이름
 
-# 1280×720 기준. 문과 문틈 변화는 사람 감지 횟수와 관계없이 즉시 알립니다.
+# 1280×720 기준. 문 이동은 Yellow, 문틈 변화와 사람 감지는 Red입니다.
 layout = "door_gap"
 motion_pixels = 2.0
 gap_area = 50

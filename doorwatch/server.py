@@ -12,6 +12,7 @@ from pathlib import Path
 
 from aiohttp import WSMsgType, web
 
+from .access import COOKIE, Access
 from .config import MODEL, ServerConfig
 from .guard import MODES, Guard
 from .pairing import FRONT_PORT, Pairing
@@ -30,6 +31,9 @@ class Door:
         self.demo = demo
         self.preview = preview
         self.guard = Guard(runtime)
+        self.access = (
+            Access(runtime) if runtime and (runtime / "access.json").is_file() else None
+        )
         self.status = "clear" if demo else "starting"
         self.reason = None
         self.event_id = None
@@ -38,12 +42,26 @@ class Door:
         self.hits = 0
         self.last_frame = time.monotonic()
         self.last_hit = 0.0
+        self.last_motion = None
         self.listeners: dict[web.WebSocketResponse, asyncio.Queue] = {}
+
+    @property
+    def code(self):
+        # Keep the existing camera status vocabulary for older receivers.
+        # Only Red is an active visit. Yellow never has an event ID.
+        if self.status in ("starting", "offline"):
+            return "black"
+        if not self.guard.armed:
+            return "idle"
+        if self.status == "person":
+            return "red"
+        return "yellow" if self.reason == "door" else "green"
 
     def snapshot(self):
         return {
             "type": "state",
             "status": self.status,
+            "code": self.code,
             "reason": self.reason,
             "demo": self.demo,
             "event_id": self.event_id,
@@ -58,22 +76,23 @@ class Door:
     def guard_changed(self, before):
         if not self.guard.armed:
             self.hits = 0
-            if self.status == "person":
+            self.last_motion = None
+            if self.reason is not None:
                 self.transition("clear")
                 return
         if before != self.guard.snapshot():
             self.broadcast()
 
     def transition(self, status: str, reason: str | None = None):
-        # Keep the original trigger and ID when motion becomes a visible person.
-        if status == self.status:
+        # A gap event followed by a confirmed person is still the same visit.
+        if status == self.status and (status == "person" or reason == self.reason):
             return
         self.status = status
         self.reason = reason
         self.event_id = secrets.token_hex(12) if status == "person" else None
         if status == "person":
             self.last_person_at = time.time_ns() // 1_000_000
-        log.info("상태 변경 · %s", reason or status)
+        log.info("상태 변경 · %s · %s", self.code, reason or status)
         self.broadcast()
 
     def broadcast(self):
@@ -88,33 +107,41 @@ class Door:
         now = time.monotonic()
         if present is None:
             self.hits = 0
+            self.last_motion = None
             self.gap_px = None
             self.transition("offline")
             return
         self.last_frame = now
         if not self.guard.armed:
             self.hits = 0
+            self.last_motion = None
             self.transition("clear")
             return
-        if present in ("door", "gap"):
+
+        if present == "gap":
             self.last_hit = now
-            self.hits = 0
-            # 'person' is the legacy wire name for an active privacy alert.
-            self.transition("person", present)
+            self.transition("person", "gap")
         elif present is True:
             self.last_hit = now
             self.hits += 1
             if self.demo or self.hits >= self.config.hits:
                 self.transition("person", "person")
-        elif present is False:
-            self.hits = 0
-            if (
-                self.status != "person"
-                or now - self.last_hit >= self.config.clear_seconds
-            ):
-                self.transition("clear")
+        else:
+            # The door detector runs between inference samples. Wind must not
+            # break a run of person hits or extend the hold time for a Red.
+            if present == "door":
+                self.last_motion = now
+            elif present is False:
+                self.hits = 0
+            else:
+                return
+            hold = self.config.clear_seconds
+            if self.status == "person" and now - self.last_hit < hold:
+                return
+            recent = self.last_motion is not None and now - self.last_motion < hold
+            self.transition("clear", "door" if recent else None)
 
-    async def send_states(self, ws, pending, *, preview=False):
+    async def send_states(self, ws, pending, *, preview=False, authorized=None):
         # A slow hub cannot hold up an alert for either computer.
         while not ws.closed:
             try:
@@ -122,6 +149,11 @@ class Door:
                     state = await pending.get()
             except TimeoutError:
                 state = self.snapshot()
+            # Check after the wait, before sending even a queued event. The
+            # periodic snapshot also closes idle sessions within two seconds.
+            if authorized is not None and not authorized():
+                await ws.close(code=4401, message=b"Session expired")
+                return
             if preview:
                 state = dict(state, layout=self.config.layout, gap_px=self.gap_px)
             try:
@@ -142,15 +174,22 @@ class Door:
             raise web.HTTPForbidden()
         ws = web.WebSocketResponse(max_msg_size=1024, heartbeat=10, compress=False)
         await ws.prepare(request)
+
+        def session_valid():
+            return self.access is not None and self.access.authorized(
+                request, token, "pc"
+            )
+
         try:
             first = await ws.receive(timeout=5)
             auth = first.json() if first.type == WSMsgType.TEXT else None
             token = auth.get("token") if isinstance(auth, dict) else None
-            valid = (
+            legacy = (
                 isinstance(token, str)
                 and token.isascii()
                 and secrets.compare_digest(token, self.config.token)
             )
+            valid = legacy or session_valid()
         except (ValueError, TimeoutError):
             valid = False
         if not valid:
@@ -159,7 +198,9 @@ class Door:
 
         pending = self.listeners[ws] = asyncio.Queue(maxsize=4)
         pending.put_nowait(self.snapshot())
-        sender = asyncio.create_task(self.send_states(ws, pending))
+        sender = asyncio.create_task(
+            self.send_states(ws, pending, authorized=None if legacy else session_valid)
+        )
         try:
             async for msg in ws:
                 if msg.type != WSMsgType.TEXT or not self.demo:
@@ -323,15 +364,18 @@ async def _preview(ws, monitor):
             await asyncio.gather(states, images, return_exceptions=True)
 
 
-async def _payload(request, token):
+async def _payload(request, token, access=None, *roles):
     origin = request.headers.get("Origin")
     if origin is not None and origin != f"{request.scheme}://{request.host}":
         raise web.HTTPForbidden()
     auth = request.headers.get("Authorization", "")
-    if (
-        not token
-        or not auth.isascii()
-        or not secrets.compare_digest(auth, f"Bearer {token}")
+    legacy = (
+        token and auth.isascii() and secrets.compare_digest(auth, f"Bearer {token}")
+    )
+    if not legacy and not (
+        access
+        and auth.startswith("Bearer ")
+        and access.authorized(request, auth[7:], *roles)
     ):
         raise web.HTTPUnauthorized()
     if request.content_type != "application/json":
@@ -349,11 +393,41 @@ def _reply(door):
     return web.json_response(door.snapshot(), headers={"Cache-Control": "no-store"})
 
 
+async def hub(request):
+    return web.Response(
+        body=Path(__file__).with_name("hub.html").read_bytes(),
+        content_type="text/html",
+        charset="utf-8",
+        headers={
+            "Cache-Control": "no-store",
+            "X-Frame-Options": "DENY",
+            "Content-Security-Policy": (
+                "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; "
+                "connect-src 'self' ws: wss:; img-src 'self' data: blob:; base-uri 'none'; form-action 'none'"
+            ),
+        },
+    )
+
+
+async def _mode(door, request, token, *roles):
+    body = await _payload(request, token, door.access, *roles)
+    if body:
+        if set(body) != {"mode"} or body["mode"] not in MODES:
+            raise web.HTTPBadRequest()
+        before = door.guard.snapshot()
+        try:
+            door.guard.select(body["mode"])
+        except OSError:
+            raise web.HTTPServiceUnavailable() from None
+        door.guard_changed(before)
+    return _reply(door)
+
+
 def front_app(door, token):
-    """Separate TLS listener. The Front can neither select modes nor fetch video."""
+    """HTTPS login, mode control and the isolated Front reporting endpoint."""
 
     async def report(request):
-        body = await _payload(request, token)
+        body = await _payload(request, token, door.access, "front")
         if (
             set(body) != {"registered", "present"}
             or type(body["registered"]) is not bool
@@ -370,7 +444,31 @@ def front_app(door, token):
         return _reply(door)
 
     app = web.Application(client_max_size=1024)
+
+    async def mode(request):
+        return await _mode(door, request, token, "pc", "front")
+
+    async def info(request):
+        return web.json_response({"demo": False}, headers={"Cache-Control": "no-store"})
+
+    async def access_info(request):
+        return web.json_response(
+            {
+                "enabled": True,
+                "signed_in": door.access.valid(request.cookies.get(COOKIE), "web"),
+            },
+            headers={"Cache-Control": "no-store"},
+        )
+
     app.router.add_post("/api/front", report)
+    app.router.add_post("/api/mode", mode)
+    if door.access:
+        app.router.add_get("/", hub)
+        app.router.add_get("/info", info)
+        app.router.add_get("/api/access", access_info)
+        app.router.add_post("/api/login", door.access.login)
+        app.router.add_post("/api/logout", door.access.logout)
+        app.router.add_get("/ws", door.subscribe)
     return app
 
 
@@ -387,7 +485,7 @@ async def _front_service(door, runtime):
             await web.TCPSite(
                 runner, bind, FRONT_PORT, ssl_context=pairing.tls()
             ).start()
-            log.info("Front 전용 HTTPS 연결 대기 · 포트 %d", FRONT_PORT)
+            log.info("DoorWatch HTTPS 연결 대기 · 포트 %d", FRONT_PORT)
     except (OSError, ValueError):
         log.error(
             "Front 연결을 시작하지 못했습니다. front-pair 설정과 PC의 사설 주소를 확인하세요."
@@ -405,36 +503,23 @@ def create_app(config: ServerConfig, *, demo=False, monitor=None, runtime=None):
     previews = set()
     busy = asyncio.Lock()
 
-    async def hub(request):
-        return web.Response(
-            body=Path(__file__).with_name("hub.html").read_bytes(),
-            content_type="text/html",
-            charset="utf-8",
-            headers={
-                "Cache-Control": "no-store",
-                "X-Frame-Options": "DENY",
-                "Content-Security-Policy": (
-                    "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; "
-                    "connect-src 'self' ws: wss:; img-src 'self' data: blob:; base-uri 'none'; form-action 'none'"
-                ),
-            },
-        )
-
     async def info(request):
         return web.json_response({"demo": demo}, headers={"Cache-Control": "no-store"})
 
+    async def access_info(request):
+        if door.access:
+            pair = Pairing.load(runtime)
+            if pair:
+                return web.json_response(
+                    {"enabled": True, "url": f"https://{pair.host}:{FRONT_PORT}"},
+                    headers={"Cache-Control": "no-store"},
+                )
+        return web.json_response(
+            {"enabled": False}, headers={"Cache-Control": "no-store"}
+        )
+
     async def mode(request):
-        body = await _payload(request, config.token)
-        if body:
-            if set(body) != {"mode"} or body["mode"] not in MODES:
-                raise web.HTTPBadRequest()
-            before = door.guard.snapshot()
-            try:
-                door.guard.select(body["mode"])
-            except OSError:
-                raise web.HTTPServiceUnavailable() from None
-            door.guard_changed(before)
-        return _reply(door)
+        return await _mode(door, request, config.token, "pc")
 
     async def lifecycle(app):
         async with door.monitoring(monitor):
@@ -484,6 +569,7 @@ def create_app(config: ServerConfig, *, demo=False, monitor=None, runtime=None):
         app.router.add_get("/camera", camera_test)
     else:
         app.router.add_post("/api/mode", mode)
+        app.router.add_get("/api/access", access_info)
         if runtime:
             app.cleanup_ctx.append(lambda app: _front_service(door, runtime))
     app.cleanup_ctx.append(lifecycle)

@@ -14,13 +14,14 @@ LOOPBACK = "127.0.0.1"
 
 # Run inside the image. Return only ephemeral test data to the parent, never CI logs.
 FIXTURE = """
-import json, os, tomllib
+import json, os, secrets, tomllib
 from pathlib import Path
 
 import cv2
 import numpy as np
 from cryptography import x509
 from cryptography.hazmat.primitives.serialization import Encoding
+from doorwatch.access import configure
 
 assert os.getuid() == os.getgid() == 10001
 assert cv2.videoio_registry.hasBackend(cv2.CAP_FFMPEG)
@@ -36,7 +37,9 @@ text = config.read_text().replace("source = ''", "source = 'test.avi'")
 config.write_text(text)
 token = tomllib.loads(Path("agent.toml").read_text())["token"]
 cert = x509.load_pem_x509_certificate(Path(".doorwatch/front.pem").read_bytes())
-print(json.dumps([token, cert.public_bytes(Encoding.PEM).decode("ascii")]))
+password = secrets.token_urlsafe(24)
+configure(Path(".doorwatch"), password)
+print(json.dumps([token, cert.public_bytes(Encoding.PEM).decode("ascii"), password]))
 """
 
 
@@ -64,11 +67,10 @@ def request(number, path, token=None, body=None, tls=None):
         if tls:
             conn.connect()
             conn.sock = tls.wrap_socket(conn.sock, server_hostname=FRONT_IP)
-        if token:
-            headers = {
-                "Authorization": "Bearer " + token,
-                "Content-Type": "application/json",
-            }
+        if body is not None:
+            headers = {"Content-Type": "application/json"}
+            if token:
+                headers["Authorization"] = "Bearer " + token
             conn.request("POST", path, json.dumps(body), headers)
         else:
             conn.request("GET", path)
@@ -78,7 +80,7 @@ def request(number, path, token=None, body=None, tls=None):
         return json.loads(response.read())
 
 
-def check(container, token, cert, code):
+def check(container, token, cert, code, password):
     pc = port(container, 8765)
     front = port(container, 8767)
     deadline = time.monotonic() + 60
@@ -106,6 +108,15 @@ def check(container, token, cert, code):
     report = {"registered": False, "present": None}
     state = request(front, "/api/front", front_token, report, tls)
     assert state["front_online"] and state["mode"] == "disarmed"
+    assert request(front, "/api/access", tls=tls)["enabled"]
+    login = {"client": "front", "password": password}
+    session = request(front, "/api/login", body=login, tls=tls)["token"]
+    for mode in ("armed", "disarmed", "auto"):
+        state = request(front, "/api/mode", session, {"mode": mode}, tls)
+        assert state["mode"] == mode
+        assert request(pc, "/api/mode", token, {})["mode"] == mode
+        if mode != "auto":
+            assert state["code"] == ("green" if mode == "armed" else "idle")
     docker("exec", container, "python", "-m", "doorwatch", "healthcheck")
 
 
@@ -127,7 +138,7 @@ def main(image):
         docker(*offline, image, "init")
         result = docker(*offline, image, "front-pair", "--host", FRONT_IP)
         code = next(line for line in result.splitlines() if line.startswith("https://"))
-        token, cert = json.loads(
+        token, cert, password = json.loads(
             docker(
                 *offline,
                 "--entrypoint=python",
@@ -150,10 +161,10 @@ def main(image):
         )
         # Remove this test container synchronously before deleting its named volume.
         cleanup.callback(docker, "rm", "--force", container)
-        check(container, token, cert, code)
+        check(container, token, cert, code, password)
         docker("stop", "--timeout=15", container)
     print(
-        "CPU video, inference, authenticated PC control, Front TLS and health check passed"
+        "CPU video, inference, PC control, HTTPS login, Front modes and health check passed"
     )
 
 
