@@ -30,8 +30,15 @@ def self_test():
                 raise RuntimeError("Unexpected server dependency in agent: " + module)
     if sys.platform == "win32":
         import pythoncom  # noqa: F401
+        import win32api  # noqa: F401
         import win32com.client  # noqa: F401
+        import win32gui  # noqa: F401
+        import win32process  # noqa: F401
         from windows_toasts import WindowsToaster  # noqa: F401
+    if sys.platform in {"win32", "darwin"}:
+        from doorwatch.desktop import running_apps
+
+        assert isinstance(running_apps(), list)
     updates.credential_store()
     if sys.stdout:
         print(f"DoorWatch {VERSION} OK")

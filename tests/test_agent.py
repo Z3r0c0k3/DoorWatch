@@ -80,6 +80,98 @@ class AgentTests(unittest.IsolatedAsyncioTestCase):
             await request_mode(config, "disarmed")
         self.assertNotIn(config.token, str(exc.exception))
 
+    async def test_live_actions_keep_connection_and_visit_history(self):
+        connected = 0
+        observed = []
+        enabled = False
+        done = asyncio.Event()
+
+        async def stream(request):
+            nonlocal connected
+            connected += 1
+            ws = web.WebSocketResponse()
+            await ws.prepare(request)
+            await ws.receive_json()
+            door = dict(snapshot("old"), status="person", event_id="1", reason="door")
+            away = dict(door, mode_event_id="away", armed=False, event_id="2")
+            for state in (
+                door,
+                door,
+                dict(door, event_id="3", reason="gap"),
+                away,
+                away,
+                snapshot("back"),
+                dict(snapshot("back"), status="person", event_id="4"),
+            ):
+                await ws.send_json(state)
+            await ws.close()
+            return ws
+
+        async def action(event, name):
+            nonlocal enabled
+            observed.append((event, name, enabled))
+            if event == "door":
+                enabled = True  # Changing the policy must not replay this visit.
+            if event == "offline":
+                done.set()
+
+        config = await self.server("GET", "/ws", stream)
+        with patch("doorwatch.agent.desktop.react") as react:
+            async with asyncio.TaskGroup() as group:
+                agent = group.create_task(
+                    run_agent(config, apply=True, on_action=action)
+                )
+                await asyncio.wait_for(done.wait(), 3)
+                agent.cancel()
+            react.assert_not_called()
+        self.assertEqual(connected, 1)
+        self.assertEqual(
+            observed,
+            [
+                ("door", None, False),
+                ("gap", None, True),
+                ("disarmed", "테스트", True),
+                ("armed", "테스트", True),
+                ("person", None, True),
+                ("offline", None, True),
+            ],
+        )
+
+    async def test_local_action_error_does_not_disconnect_or_repeat_offline(self):
+        events = []
+        closed = asyncio.Event()
+
+        async def stream(request):
+            ws = web.WebSocketResponse()
+            await ws.prepare(request)
+            await ws.receive_json()
+            await ws.send_json(dict(snapshot(None), status="person", event_id="1"))
+            await ws.send_json(snapshot("one"))
+            for _ in range(2):
+                await ws.send_json(dict(snapshot("one"), status="offline"))
+            await ws.close()
+            return ws
+
+        async def action(event, name):
+            events.append(event)
+            if event == "person":
+                raise OSError("private details")
+
+        def state(data):
+            if data is None:
+                closed.set()
+
+        config = await self.server("GET", "/ws", stream)
+        with self.assertLogs("doorwatch.agent", "ERROR") as logs:
+            async with asyncio.TaskGroup() as group:
+                agent = group.create_task(
+                    run_agent(config, on_state=state, on_action=action)
+                )
+                await asyncio.wait_for(closed.wait(), 3)
+                agent.cancel()
+        self.assertEqual(events, ["person", "armed", "offline"])
+        self.assertNotIn("private details", str(logs.output))
+
     async def test_only_apply_subscriber_receives_mode_banners(self):
         async def stream(request):
             socket = web.WebSocketResponse()

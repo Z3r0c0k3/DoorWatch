@@ -9,6 +9,41 @@ from doorwatch import desktop
 
 class DesktopTests(unittest.TestCase):
     @patch.object(sys, "platform", "win32")
+    def test_focus_only_and_disabled_actions(self):
+        with patch.object(desktop, "_platform_apps") as module:
+            app = module.return_value
+            desktop.react("gap", screen="focus", app_id="editor", notify=False)
+            app.focus_app.assert_called_once_with("editor")
+            desktop.react("door", screen="none", notify=False)
+            desktop.react("offline", screen="focus", notify=False)
+            desktop.react("armed", screen="focus", notify=False)
+            self.assertEqual(app.focus_app.call_count, 1)
+        self.client.Dispatch.assert_not_called()
+        self.toasts.WindowsToaster.assert_not_called()
+        desktop.react("person", screen="none", test=True)
+        self.assertIn("테스트", self.toasts.Toast.return_value.text_fields[0])
+        self.client.Dispatch.assert_not_called()
+
+    @patch.object(sys, "platform", "darwin")
+    def test_unavailable_app_only_falls_back_when_selected(self):
+        with (
+            patch.object(desktop, "_platform_apps") as module,
+            patch.object(desktop, "_switch") as switch,
+            patch.object(desktop, "_notify", return_value=None) as notify,
+            self.assertLogs(desktop.logger, "WARNING"),
+        ):
+            module.return_value.focus_app.side_effect = RuntimeError("private")
+            for fallback in (False, True):
+                issues = desktop.react(
+                    "door", 4, screen="focus", app_id="com.example", fallback=fallback
+                )
+                self.assertTrue(issues)
+                self.assertNotIn("private", str(issues))
+                self.assertEqual(switch.call_count, int(fallback))
+            switch.assert_called_once_with(4)
+            self.assertEqual(notify.call_count, 2)
+
+    @patch.object(sys, "platform", "win32")
     def test_motion_switches_and_uses_specific_local_notification(self):
         for event, expected in [
             ("door", "문이 움직였습니다."),

@@ -1,11 +1,13 @@
 import asyncio
 import json
+import sys
 import tempfile
 import threading
+import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from aiohttp import web
 from aiohttp.test_utils import TestServer
@@ -60,15 +62,77 @@ class DesktopSettingsTests(unittest.TestCase):
         for value in (None, "[", "[]", '{"auto_update":1,"apply":"yes"}'):
             if value is not None:
                 pref.write_text(value)
-            self.assertFalse(any(app.preferences(pref).values()))
+            self.assertEqual(app.preferences(pref), (app.Actions(), False))
         app.write_private(pref, json.dumps({"auto_update": True}))
-        self.assertTrue(app.preferences(pref)["auto_update"])
-        self.assertFalse(app.preferences(pref)["apply"])
+        self.assertEqual(app.preferences(pref), (app.Actions(), True))
 
     def test_agent_only_settings_ignore_legacy_preferences(self):
         pref = self.root / "desktop.json"
         pref.write_text('{"start_server": true, "apply": true, "auto_update": false}')
-        self.assertEqual(app.preferences(pref), {"apply": True, "auto_update": False})
+        self.assertEqual(app.preferences(pref), (app.Actions(enabled=True), False))
+
+    def test_actions_roundtrip_and_auto_update_keeps_the_saved_plan(self):
+        gui = app.App.__new__(app.App)
+        gui.pref_path = self.root / "desktop.json"
+        update = Mock()
+        update.get.return_value = True
+        gui.prefs = {"auto_update": update}
+        gui.actions = app.Actions(
+            enabled=True,
+            door="focus",
+            gap="none",
+            space=6,
+            app_name="편집기",
+            app_id="dev.editor",
+            fallback=False,
+            notify=frozenset({"gap"}),
+        )
+        gui.connect = Mock()
+        gui.persist(gui.actions)
+        self.assertEqual(app.preferences(gui.pref_path), (gui.actions, True))
+        update.get.return_value = False
+        gui.save_pref("auto_update")
+        self.assertEqual(app.preferences(gui.pref_path), (gui.actions, False))
+        gui.connect.assert_not_called()
+
+    def test_bad_settings_do_not_enable_a_screen_action(self):
+        pref = self.root / "desktop.json"
+        for invalid in (
+            [],
+            {},
+            None,
+            {"notify": []},
+            "bad",
+            *(
+                dict(app.Actions().as_dict(), **change)
+                for change in [
+                    {"door": "focus"},
+                    {"door": "unknown"},
+                    {"person": []},
+                    {"notify": "gap"},
+                    {"notify": ["unknown"]},
+                    {"fallback": "yes"},
+                    {"space": True},
+                    {"space": 0},
+                    {"enabled": True},
+                ]
+            ),
+        ):
+            with self.subTest(invalid=invalid):
+                pref.write_text(
+                    json.dumps({"apply": True, "actions": invalid, "auto_update": True})
+                )
+                self.assertEqual(app.preferences(pref), (app.Actions(), True))
+
+    def test_failed_write_leaves_live_actions_alone(self):
+        gui = app.App.__new__(app.App)
+        gui.actions = app.Actions()
+        gui.draft = Mock(return_value=app.Actions(enabled=True))
+        gui.persist = Mock(side_effect=OSError())
+        gui.action_note = Mock()
+        gui.save_actions()
+        self.assertFalse(gui.actions.enabled)
+        self.assertEqual(gui.action_note.config.call_args.kwargs["fg"], app.ALERT)
 
     def test_closing_for_update_leaves_only_the_agent_config(self):
         gui = app.App.__new__(app.App)
@@ -164,6 +228,72 @@ class UpdateFlowTests(unittest.TestCase):
         self.app.close.assert_called_once_with(updated=True)
 
 
+@unittest.skipUnless(sys.platform in {"win32", "darwin"}, "Native agent UI")
+class ActionMenuTests(unittest.TestCase):
+    def test_save_test_and_reopen_with_target_closed(self):
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        entries = [("Editor", "example.edit"), ("Editor", "example.edit2")]
+        apps = self.enterContext(
+            patch.object(app.desktop, "running_apps", return_value=entries)
+        )
+        react = self.enterContext(patch.object(app.desktop, "react", return_value=()))
+        confirm = self.enterContext(
+            patch.object(app.messagebox, "askokcancel", return_value=False)
+        )
+        root = app.tk.Tk()
+        root.withdraw()
+        gui = app.App(root, folder, "test", Mock())
+
+        def wait_until(done):
+            deadline = time.monotonic() + 4
+            while not done():
+                self.assertLess(time.monotonic(), deadline)
+                root.update()
+                time.sleep(0.01)
+
+        try:
+            gui.tabs.select(gui.behavior)
+            wait_until(lambda: gui.apps_loaded)
+            gui.prefs["apply"].set(True)
+            gui.screens["door"].current(list(app.SCREENS).index("focus"))
+            gui.save_actions()
+            self.assertFalse(gui.actions.enabled)
+            gui.target.current(2)
+            gui.space.set("6")
+            gui.notifications["door"].set(False)
+            gui.test_buttons[0].invoke()
+            confirm.assert_called_once()
+            react.assert_not_called()
+            confirm.return_value = True
+            gui.test_buttons[0].invoke()
+            wait_until(lambda: not gui.testing)
+            self.assertEqual(react.call_args.kwargs["app_id"], "example.edit2")
+            self.assertEqual(react.call_args.kwargs["screen"], "focus")
+            self.assertTrue(react.call_args.kwargs["test"])
+            self.assertFalse(react.call_args.kwargs["notify"])
+            self.assertFalse(gui.actions.enabled)
+            gui.save_actions()
+            saved = gui.actions
+            self.assertTrue(saved.enabled)
+            self.assertEqual(saved.app_id, "example.edit2")
+            self.assertFalse((folder / "agent.toml").exists())
+        finally:
+            gui.close()
+
+        apps.return_value = []
+        root = app.tk.Tk()
+        root.withdraw()
+        gui = app.App(root, folder, "test", Mock())
+        try:
+            gui.tabs.select(gui.behavior)
+            wait_until(lambda: gui.apps_loaded)
+            self.assertEqual(gui.draft(), saved)
+            self.assertEqual(gui.selected_app(), ("Editor", "example.edit2"))
+            react.assert_called_once()
+        finally:
+            gui.close()
+
+
 class UIThreadTests(unittest.TestCase):
     def test_worker_only_dispatches_to_main_thread(self):
         jobs = app.Jobs()
@@ -181,6 +311,40 @@ class UIThreadTests(unittest.TestCase):
 
 
 class StateObserverTests(unittest.IsolatedAsyncioTestCase):
+    @patch("doorwatch.desktop.react", return_value=())
+    async def test_switch_notify_focus_and_preview_are_independent(self, react):
+        policy = app.Actions(
+            enabled=True,
+            door="focus",
+            gap="none",
+            person="switch",
+            notify=frozenset({"gap", "mode"}),
+            app_id="dev.editor",
+            app_name="편집기",
+            space=7,
+        )
+        for event, screen, alert in (
+            ("door", "focus", False),
+            ("gap", "none", True),
+            ("person", "switch", False),
+            ("armed", "none", True),
+            ("disarmed", "none", True),
+        ):
+            await policy.run(event, 3)
+            self.assertEqual(react.call_args.args, (event, 7))
+            self.assertEqual(react.call_args.kwargs["screen"], screen)
+            self.assertEqual(react.call_args.kwargs["notify"], alert)
+            self.assertEqual(react.call_args.kwargs["app_id"], "dev.editor")
+            self.assertFalse(react.call_args.kwargs["test"])
+        react.reset_mock()
+        await policy.run("offline", 3)
+        await app.Actions().run("door", 2)
+        await app.Actions(True, door="none", notify=frozenset()).run("door", 2)
+        react.assert_not_called()
+        await app.Actions().run("person", 2, test=True)
+        self.assertEqual(react.call_args.args, ("person", 2))
+        self.assertTrue(react.call_args.kwargs["test"])
+
     async def test_receiver_publishes_state_then_disconnect(self):
         state = {
             "type": "state",

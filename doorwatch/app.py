@@ -8,9 +8,11 @@ import sys
 import tempfile
 import threading
 import tkinter as tk
+from dataclasses import dataclass
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
+from . import desktop
 from .agent import MODES, request_mode, run_agent
 from .agent_config import AgentConfig
 
@@ -23,8 +25,82 @@ MINT = "#62edc8"
 GOLD = "#ffd378"
 ALERT = "#ff9191"
 FONT = "Apple SD Gothic Neo" if sys.platform == "darwin" else "맑은 고딕"
-PREFS = ("apply", "auto_update")
 CHECK_INTERVAL = 4 * 60 * 60 * 1000
+VISITS = {"door": "문 움직임", "gap": "문틈 변화", "person": "사람 감지"}
+EVENTS = {**VISITS, "mode": "자동 경계 전환", "offline": "연결 끊김"}
+SCREENS = {
+    "none": "화면 유지",
+    "switch": "데스크탑 이동" if sys.platform == "darwin" else "모든 창 최소화",
+    "focus": "지정 앱 앞으로",
+}
+
+
+@dataclass(frozen=True)
+class Actions:
+    """One per-PC snapshot. The receiver never reads Tk variables."""
+
+    enabled: bool = False
+    door: str = "switch"
+    gap: str = "switch"
+    person: str = "switch"
+    notify: frozenset[str] = frozenset(EVENTS)
+    space: int | None = None
+    app_id: str = ""
+    app_name: str = ""
+    fallback: bool = True
+
+    def __post_init__(self):
+        if type(self.enabled) is not bool or type(self.fallback) is not bool:
+            raise ValueError("동작 설정을 확인하세요.")
+        if self.space is not None and (
+            type(self.space) is not int or not 1 <= self.space <= 9
+        ):
+            raise ValueError("데스크탑은 1~9 중에서 선택하세요.")
+        for value in (self.app_id, self.app_name):
+            if not isinstance(value, str) or (value and not value.isprintable()):
+                raise ValueError("앱을 다시 선택하세요.")
+        if self.notify.difference(EVENTS):
+            raise ValueError("알림 설정을 확인하세요.")
+        for event in VISITS:
+            action = self.screen(event)
+            if action not in SCREENS:
+                raise ValueError("화면 동작을 확인하세요.")
+            if action == "focus" and not (
+                self.app_id.strip() and self.app_name.strip()
+            ):
+                raise ValueError("목록을 새로고침한 뒤 앞으로 가져올 앱을 선택하세요.")
+
+    def as_dict(self):
+        return {
+            **{key: self.screen(key) for key in VISITS},
+            "notify": sorted(self.notify),
+            "app_id": self.app_id,
+            "app_name": self.app_name,
+            "fallback": self.fallback,
+            "space": self.space,
+        }
+
+    def screen(self, event):
+        return getattr(self, event) if event in VISITS else "none"
+
+    def notifies(self, event):
+        return ("mode" if event in ("armed", "disarmed") else event) in self.notify
+
+    async def run(self, event, default_space, owner_name=None, *, test=False):
+        screen, notify = self.screen(event), self.notifies(event)
+        if not (self.enabled or test) or (screen == "none" and not notify):
+            return ()
+        return await asyncio.to_thread(
+            desktop.react,
+            event,
+            self.space or default_space,
+            screen=screen,
+            app_id=self.app_id,
+            fallback=self.fallback,
+            notify=notify,
+            owner_name=owner_name,
+            test=test,
+        )
 
 
 def preferences(path: Path):
@@ -32,7 +108,24 @@ def preferences(path: Path):
         data = json.loads(path.read_text("utf-8"))
     except (OSError, ValueError):
         data = {}
-    return {key: isinstance(data, dict) and data.get(key) is True for key in PREFS}
+    if not isinstance(data, dict):
+        data = {}
+    auto = data.get("auto_update") is True
+    enabled = data.get("apply") is True
+    if "actions" not in data:
+        return Actions(enabled), auto  # Legacy opt-in, with agent.toml's space.
+    try:
+        if not isinstance(data["actions"], dict):
+            raise TypeError
+        settings = data["actions"].copy()
+        if not isinstance(settings["notify"], list) or not all(
+            k in settings for k in VISITS
+        ):
+            raise TypeError
+        settings["notify"] = frozenset(settings["notify"])
+        return Actions(enabled=enabled, **settings), auto
+    except (KeyError, TypeError, ValueError):
+        return Actions(), auto
 
 
 def write_private(path, text, validate=None):
@@ -170,12 +263,14 @@ class App:
         self.receiver_id = 0
         self.mode_busy = self.update_busy = False
         self.installing = self.closing = self.destroyed = False
+        self.actions, auto = preferences(self.pref_path)
         self.prefs = {
-            k: tk.BooleanVar(root, value=v)
-            for k, v in preferences(self.pref_path).items()
+            "apply": tk.BooleanVar(root, value=self.actions.enabled),
+            "auto_update": tk.BooleanVar(root, value=auto),
         }
         self.window(version)
         self.control_page()
+        self.actions_page()
         self.settings_page()
         self.update_page(version)
         root.protocol("WM_DELETE_WINDOW", self.close)
@@ -186,7 +281,7 @@ class App:
             self.tabs.select(self.settings)
         if self.rolled_back:
             self.tabs.select(self.update)
-        root.after(1500, self.auto_update)
+        self.auto_timer = root.after(1500, self.auto_update)
 
     def window(self, version):
         root = self.root
@@ -203,10 +298,29 @@ class App:
         style = ttk.Style(root)
         style.theme_use("clam")
         style.configure(".", font=(FONT, 10), foreground=TEXT, background=PANEL)
-        style.configure("TNotebook", background=BACKGROUND, borderwidth=0, tabmargins=0)
-        style.configure("TNotebook.Tab", padding=(13, 9), borderwidth=0)
+        style.configure(
+            "TNotebook",
+            background=BACKGROUND,
+            borderwidth=0,
+            tabmargins=0,
+            bordercolor=PANEL,
+            lightcolor=PANEL,
+            darkcolor=PANEL,
+        )
+        style.configure(
+            "TNotebook.Tab",
+            padding=(14, 10),
+            borderwidth=0,
+            bordercolor=BACKGROUND,
+            lightcolor=BACKGROUND,
+            darkcolor=BACKGROUND,
+        )
         style.map(
             "TNotebook.Tab",
+            padding=[("selected", (14, 10)), ("!selected", (14, 10))],
+            bordercolor=[("selected", PANEL)],
+            lightcolor=[("selected", PANEL)],
+            darkcolor=[("selected", PANEL)],
             background=[("selected", PANEL), ("!selected", BACKGROUND)],
             foreground=[("selected", MINT), ("!selected", MUTED)],
         )
@@ -236,10 +350,32 @@ class App:
             darkcolor=BUTTON,
         )
         style.map("TEntry", fieldbackground=[("readonly", BACKGROUND)])
+        style.configure(
+            "TCombobox",
+            padding=5,
+            arrowsize=14,
+            arrowcolor=MINT,
+            bordercolor=BUTTON,
+            lightcolor=BUTTON,
+            darkcolor=BUTTON,
+        )
+        style.map(
+            "TCombobox",
+            foreground=[("readonly", TEXT)],
+            fieldbackground=[("readonly", BACKGROUND)],
+            selectbackground=[("readonly", BACKGROUND)],
+            selectforeground=[("readonly", TEXT)],
+            background=[("readonly", BUTTON)],
+        )
+        root.option_add("*TCombobox*Listbox.font", (FONT, 10))
+        root.option_add("*TCombobox*Listbox.foreground", TEXT)
+        root.option_add("*TCombobox*Listbox.background", BACKGROUND)
+        root.option_add("*TCombobox*Listbox.selectBackground", BUTTON)
+        root.option_add("*TCombobox*Listbox.selectForeground", MINT)
         style.map(
             "TCheckbutton",
             background=[("active", PANEL)],
-            indicatorbackground=[("selected", MINT)],
+            indicatorbackground=[("selected", MINT), ("!selected", MUTED)],
         )
         top = tk.Frame(root, bg=BACKGROUND)
         top.pack(fill="x", padx=22, pady=(16, 13))
@@ -249,16 +385,16 @@ class App:
         self.link.pack(side="right")
         self.tabs = ttk.Notebook(root)
         self.tabs.pack(fill="both", expand=True, padx=20, pady=(0, 18))
-        self.control, self.settings, self.update = [
-            tk.Frame(self.tabs, bg=PANEL, padx=22, pady=19) for _ in range(3)
+        self.control, self.behavior, self.settings, self.update = [
+            tk.Frame(self.tabs, bg=PANEL, padx=22, pady=19) for _ in range(4)
         ]
         for page, name in zip(
-            (self.control, self.settings, self.update),
-            ("경계 제어", "PC 연결", "업데이트"),
+            (self.control, self.behavior, self.settings, self.update),
+            ("경계 제어", "감지 시 동작", "PC 연결", "업데이트"),
             strict=True,
         ):
             self.tabs.add(page, text=name)
-        root.minsize(560, 410)
+        root.minsize(580, 445)
 
     def label(self, parent, text, color=MUTED, size=10, bold=False):
         return tk.Label(
@@ -305,13 +441,19 @@ class App:
             self.jobs.drain()
         finally:
             if not self.destroyed:
-                self.root.after(90, self.poll)
+                self.poll_timer = self.root.after(90, self.poll)
+
+    def persist(self, actions):
+        data = {
+            "apply": actions.enabled,
+            "actions": actions.as_dict(),
+            "auto_update": self.prefs["auto_update"].get(),
+        }
+        write_private(self.pref_path, json.dumps(data, ensure_ascii=False))
 
     def save_pref(self, key):
         try:
-            write_private(
-                self.pref_path, json.dumps({k: v.get() for k, v in self.prefs.items()})
-            )
+            self.persist(self.actions)
         except OSError:
             value = self.prefs[key]
             value.set(not value.get())
@@ -319,8 +461,6 @@ class App:
                 "저장 실패", "설정 폴더의 쓰기 권한을 확인하세요.", parent=self.root
             )
             return
-        if key == "apply" and self.config:
-            self.connect()
         if key == "auto_update" and self.prefs[key].get():
             self.check(automatic=True)
 
@@ -341,11 +481,261 @@ class App:
         self.notice = self.line(
             page, "PC 연결 탭에서 서버 주소와 연결 코드를 설정하세요.", margin=22
         )
-        self.option(page, "apply", "이 PC에서 화면 전환과 시스템 알림 사용")
-        self.line(
-            page, "끄면 상태만 표시합니다. 방문 경보가 있을 때만 화면이 바뀝니다."
+        self.line(page, "이 PC의 감지 동작", TEXT, 11, True)
+        self.action_summary = self.line(page, "", margin=10)
+        self.button(
+            self.row(page, 0),
+            "감지 시 동작 설정",
+            lambda: self.tabs.select(self.behavior),
         )
+        self.summarize()
         self.render(None)
+
+    def summarize(self):
+        if not self.actions.enabled:
+            self.action_summary.config(text="꺼짐  ·  상태만 표시합니다.", fg=GOLD)
+            return
+
+        def label(event):
+            kind = self.actions.screen(event)
+            value = self.actions.app_name if kind == "focus" else SCREENS[kind]
+            if kind == "none":
+                value = "알림만" if self.actions.notifies(event) else "동작 없음"
+            return f"{VISITS[event]} → {value}"
+
+        self.action_summary.config(text="    ".join(map(label, VISITS)), fg=MINT)
+
+    def actions_page(self):
+        page = self.behavior
+        self.dirty = False
+        self.apps_loaded = False
+        self.testing = False
+        self.line(page, "감지 시 동작", TEXT, 15, True)
+        ttk.Checkbutton(
+            page,
+            text="이 PC에서 아래 동작 사용",
+            variable=self.prefs["apply"],
+            command=self.edited,
+        ).pack(anchor="w", pady=(0, 12))
+        table = self.row(page, 14)
+        table.columnconfigure(1, weight=1)
+        for col, label in enumerate(("감지 유형", "화면 동작", "알림", "동작 테스트")):
+            self.label(table, label).grid(
+                row=0,
+                column=col,
+                sticky="w" if col < 2 else "",
+                padx=(0, 12 if col < 3 else 0),
+                pady=(0, 3),
+            )
+        self.screens, self.notifications, self.test_buttons = {}, {}, []
+        for i, (event, label) in enumerate(VISITS.items(), 1):
+            self.label(table, label, TEXT, 10, True).grid(
+                row=i, column=0, sticky="w", padx=(0, 18)
+            )
+            combo = ttk.Combobox(
+                table, state="readonly", width=16, values=list(SCREENS.values())
+            )
+            combo.current(list(SCREENS).index(self.actions.screen(event)))
+            combo.grid(row=i, column=1, sticky="ew", padx=(0, 16), pady=3)
+            combo.bind("<<ComboboxSelected>>", self.edited)
+            self.screens[event] = combo
+            variable = tk.BooleanVar(self.root, value=self.actions.notifies(event))
+            self.notifications[event] = variable
+            ttk.Checkbutton(table, variable=variable, command=self.edited).grid(
+                row=i, column=2, padx=(8, 19)
+            )
+            button = ttk.Button(
+                table, text="테스트", width=7, command=lambda e=event: self.test(e)
+            )
+            button.grid(row=i, column=3, sticky="ew", pady=3)
+            self.test_buttons.append(button)
+        self.line(page, "앞으로 가져올 앱", TEXT, 11, True)
+        row = self.row(page, 7)
+        self.target = ttk.Combobox(row, width=26, state="readonly")
+        self.target.pack(side="left", fill="x", expand=True, padx=(0, 8))
+        self.target.bind("<<ComboboxSelected>>", self.edited)
+        self.refresh = self.button(row, "목록 새로고침", self.refresh_apps)
+        self.apps = []
+        self.show_apps([], self.actions.app_name, self.actions.app_id)
+        self.space = tk.StringVar(self.root, value=str(self.actions.space or 1))
+        if sys.platform == "darwin":
+            row = self.row(page, 7)
+            self.label(row, "이동할 데스크탑", TEXT).pack(side="left")
+            spaces = ttk.Combobox(
+                row,
+                width=3,
+                state="readonly",
+                textvariable=self.space,
+                values=list(range(1, 10)),
+            )
+            spaces.pack(side="left", padx=10)
+            spaces.bind("<<ComboboxSelected>>", self.edited)
+            self.label(row, "Mission Control에서 Control + 번호를 켜세요.").pack(
+                side="left"
+            )
+        self.fallback = tk.BooleanVar(self.root, value=self.actions.fallback)
+        ttk.Checkbutton(
+            page,
+            text=f"지정 앱 전환에 실패하면 {SCREENS['switch']}",
+            variable=self.fallback,
+            command=self.edited,
+        ).pack(anchor="w", pady=(0, 12))
+        row = self.row(page, 15)
+        for event in ("mode", "offline"):
+            variable = tk.BooleanVar(self.root, value=self.actions.notifies(event))
+            self.notifications[event] = variable
+            ttk.Checkbutton(
+                row,
+                text=EVENTS[event] + " 알림",
+                variable=variable,
+                command=self.edited,
+            ).pack(side="left", padx=(0, 20))
+        row = self.row(page, 0)
+        self.button(row, "설정 저장", self.save_actions, primary=True)
+        self.action_note = self.label(
+            row, "테스트는 저장 전에도 이 PC에서 실제로 실행됩니다."
+        )
+        self.action_note.config(wraplength=350)
+        self.action_note.pack(side="left", padx=(6, 0), fill="x", expand=True)
+        self.tabs.bind("<<NotebookTabChanged>>", self.open_actions, add="+")
+
+    def edited(self, event=None):
+        self.dirty = True
+        self.action_note.config(text="저장하면 다음 감지부터 적용됩니다.", fg=GOLD)
+
+    def open_actions(self, event=None):
+        if self.tabs.select() == str(self.behavior) and not self.apps_loaded:
+            self.refresh_apps()
+
+    def selected_app(self):
+        index = self.target.current()
+        return self.apps[index] if 0 < index < len(self.apps) else ("", "")
+
+    def show_apps(self, choices, name, app_id):
+        # Keep a saved target even when its process has exited.
+        self.apps = [("", ""), *choices]
+        labels = ["실행 중인 앱 선택"]
+        selected = 0
+        for index, (title, identifier) in enumerate(choices, 1):
+            if identifier == app_id:
+                selected = index
+            if sum(other == title for other, _ in choices) > 1:
+                title = f"{title}  ({identifier})"
+            labels.append(title)
+        if app_id and not selected:
+            selected = len(self.apps)
+            self.apps.append((name, app_id))
+            labels.append(name + ("  ·  미실행" if self.apps_loaded else ""))
+        self.target.configure(values=labels)
+        self.target.current(selected)
+
+    def refresh_apps(self):
+        if self.refresh.instate(["disabled"]):
+            return
+        self.refresh.configure(state="disabled")
+
+        def done(choices):
+            self.refresh.configure(state="normal")
+            self.apps_loaded = True
+            self.show_apps(choices, *self.selected_app())
+            if not choices:
+                self.action_note.config(
+                    text="대상 앱을 열고 목록을 새로고침하세요.", fg=GOLD
+                )
+
+        def failed(error):
+            self.refresh.configure(state="normal")
+            self.action_note.config(text=error, fg=ALERT)
+
+        self.jobs.submit(asyncio.to_thread(desktop.running_apps), done, failed)
+
+    def draft(self):
+        name, identifier = self.selected_app()
+        return Actions(
+            enabled=self.prefs["apply"].get(),
+            **{k: list(SCREENS)[v.current()] for k, v in self.screens.items()},
+            notify=frozenset(k for k, v in self.notifications.items() if v.get()),
+            space=int(self.space.get()) if sys.platform == "darwin" else None,
+            app_name=name,
+            app_id=identifier,
+            fallback=self.fallback.get(),
+        )
+
+    def save_actions(self):
+        try:
+            draft = self.draft()
+            self.persist(draft)
+        except ValueError as exc:
+            self.action_note.config(text=str(exc), fg=ALERT)
+            return
+        except OSError:
+            self.action_note.config(
+                text="설정 폴더의 쓰기 권한을 확인하세요.", fg=ALERT
+            )
+            return
+        self.dirty = False
+        self.actions = draft
+        self.summarize()
+        self.action_note.config(
+            text="저장됨  ·  "
+            + (
+                "다음 감지부터 적용됩니다."
+                if draft.enabled
+                else "동작 사용이 꺼져 있습니다."
+            ),
+            fg=MINT if draft.enabled else GOLD,
+        )
+
+    def test(self, event):
+        if self.testing:
+            return
+        try:
+            draft = self.draft()
+        except ValueError as exc:
+            self.action_note.config(text=str(exc), fg=ALERT)
+            return
+        kind = draft.screen(event)
+        steps = []
+        if kind == "focus":
+            steps.append(f"{draft.app_name} 앞으로 가져오기")
+            if draft.fallback:
+                steps[-1] += f" (실패 시 {SCREENS['switch']})"
+        elif kind == "switch":
+            steps.append(
+                SCREENS[kind] if draft.space is None else f"데스크탑 {draft.space} 이동"
+            )
+        if draft.notifies(event):
+            steps.append("시스템 알림")
+        if not steps:
+            self.action_note.config(
+                text="화면 유지와 알림 끄기가 선택돼 실행할 동작이 없습니다.", fg=MUTED
+            )
+            return
+        if not messagebox.askokcancel(
+            f"{VISITS[event]} 테스트",
+            f"이 PC에서 지금 실행할까요?\n\n{' · '.join(steps)}\n\n다른 기기와 경계 모드에는 영향이 없습니다.",
+            parent=self.root,
+        ):
+            return
+        self.testing = True
+        for button in self.test_buttons:
+            button.configure(state="disabled")
+        self.action_note.config(text="테스트 실행 중…", fg=MUTED)
+
+        def finish(issues):
+            self.testing = False
+            for button in self.test_buttons:
+                button.configure(state="normal")
+            self.action_note.config(
+                text=" · ".join(issues)
+                if issues
+                else "테스트 요청 완료  ·  실제 동작을 확인하세요.",
+                fg=GOLD if issues else MINT,
+            )
+
+        self.jobs.submit(
+            draft.run(event, 1, test=True), finish, lambda msg: finish([msg])
+        )
 
     def render(self, state):
         self.state = state
@@ -420,9 +810,23 @@ class App:
                 self.render(None)
                 self.notice.config(text=error, fg=ALERT)
 
-        stream = run_agent(
-            self.config, apply=self.prefs["apply"].get(), on_state=report
-        )
+        config = self.config
+
+        async def act(event, owner_name):
+            if current != self.receiver_id or self.closing:
+                return
+            actions = self.actions
+            issues = await actions.run(event, config.space, owner_name)
+            if issues:
+
+                def warn(message):
+                    if current == self.receiver_id and actions is self.actions:
+                        self.action_summary.config(text=message, fg=GOLD)
+                        self.action_note.config(text=message, fg=GOLD)
+
+                self.jobs.events.put((warn, " · ".join(issues)))
+
+        stream = run_agent(config, on_state=report, on_action=act)
         self.receiver = self.jobs.submit(stream, show, failed)
 
     def settings_page(self):
@@ -441,7 +845,7 @@ class App:
             ("ca_file", "CA 파일 (선택)", ""),
         ):
             self.fields[key] = var = tk.StringVar(self.root, value=value)
-            if key == "space" and sys.platform != "darwin":
+            if key == "space":
                 continue
             row = self.row(page, 8)
             label = self.label(row, name, TEXT)
@@ -497,6 +901,9 @@ class App:
                 int(fields["space"]),
                 fields["ca_file"] or None,
             )
+            if self.actions.space is None and not self.dirty:
+                self.space.set(fields["space"])
+            self.summarize()
             self.connect()
 
     def save_connection(self):
@@ -552,7 +959,7 @@ class App:
             row, "삭제", lambda: self.save_token(remove=True)
         )
         self.auth = self.line(page, "")
-        self.tabs.bind("<<NotebookTabChanged>>", self.inspect_auth)
+        self.tabs.bind("<<NotebookTabChanged>>", self.inspect_auth, add="+")
 
     def inspect_auth(self, event=None):
         if self.tabs.select() == str(self.update):
@@ -591,7 +998,7 @@ class App:
     def auto_update(self):
         if self.prefs["auto_update"].get() and not self.rolled_back:
             self.check(automatic=True)
-        self.root.after(CHECK_INTERVAL, self.auto_update)
+        self.auto_timer = self.root.after(CHECK_INTERVAL, self.auto_update)
 
     def update_message(self, message, color=MUTED, busy=False):
         self.update_busy = busy
@@ -651,6 +1058,12 @@ class App:
             self.tabs.select(self.update)
             return
         self.closing = True
+        for timer in (
+            getattr(self, "poll_timer", None),
+            getattr(self, "auto_timer", None),
+        ):
+            if timer:
+                self.root.after_cancel(timer)
         if self.receiver:
             self.receiver.cancel()
         self.jobs.close()

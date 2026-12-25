@@ -3,6 +3,7 @@
 import asyncio
 import logging
 import ssl
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from urllib.parse import urlsplit
 
@@ -118,15 +119,39 @@ class Receiver:
         return "offline" if notify else None
 
 
-async def run_agent(config: AgentConfig, *, demo=False, apply=False, on_state=None):
-    """Subscribe to the server. A UI observer receives validated states or None on loss."""
+async def run_agent(
+    config: AgentConfig,
+    *,
+    demo=False,
+    apply=False,
+    on_state=None,
+    on_action: Callable[[str, str | None], Awaitable[None]] | None = None,
+):
+    """Send validated states to on_state, including None on connection loss.
+
+    A UI can handle each distinct action using its current local settings.
+    This overrides CLI apply/preview without reconnecting or replaying alerts.
+    """
     receiver = Receiver(demo)
     tls = _tls(config)
 
-    async def handle(action):
+    async def handle(action, owner_name=None):
         if not action:
             return
-        if apply:
+        if on_action is not None:
+            try:
+                await on_action(action, owner_name)
+            except Exception as exc:  # noqa: BLE001 - keep monitoring after OS failures
+                log.error("PC 동작 실행 실패 (%s)", type(exc).__name__)
+        elif action in ("armed", "disarmed"):
+            if apply:
+                await asyncio.to_thread(desktop.react, action, owner_name=owner_name)
+            else:
+                log.info(
+                    "[미리보기] 자동 경계 %s 알림",
+                    "활성화" if action == "armed" else "해제",
+                )
+        elif apply:
             await asyncio.to_thread(desktop.react, action, config.space)
         else:
             log.info(
@@ -157,14 +182,10 @@ async def run_agent(config: AgentConfig, *, demo=False, apply=False, on_state=No
                             on_state(data)
                         await handle(action)
                         change = receiver.mode_update(data)
-                        if change and apply:
-                            await asyncio.to_thread(
-                                desktop.react, change, owner_name=data.get("owner_name")
-                            )
-                        elif change:
-                            log.info(
-                                "[미리보기] 자동 경계 %s 알림",
-                                "활성화" if change == "armed" else "해제",
+                        if change:
+                            name = data.get("owner_name")
+                            await handle(
+                                change, name if isinstance(name, str) else None
                             )
                         retry = 1
             except (aiohttp.ClientError, OSError, TimeoutError) as exc:
