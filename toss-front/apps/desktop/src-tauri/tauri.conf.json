@@ -1,0 +1,26 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Front PORTAL",
+  "version": "0.8.4",
+  "identifier": "dev.frontconsole.companion",
+  "build": {
+    "frontendDist": "../dist",
+    "devUrl": "http://localhost:1420",
+    "beforeDevCommand": "npm run dev -- --port 1420",
+    "beforeBuildCommand": "npm run build"
+  },
+  "app": {
+    "windows": [
+      { "label": "main", "create": false, "visible": false, "focus": false, "title": "Front PORTAL", "width": 460, "height": 620, "minWidth": 360, "minHeight": 480 },
+      {
+        "label": "notes-widget", "create": false, "title": "Front PORTAL 메모", "url": "widget.html",
+        "width": 354, "height": 394, "minWidth": 290, "minHeight": 245,
+        "visible": false, "focus": false, "decorations": false, "resizable": true,
+        "maximizable": false, "skipTaskbar": true, "shadow": true
+      }
+    ],
+    "security": { "csp": "default-src 'self'; connect-src 'self' ipc: http://ipc.localhost; style-src 'self' 'unsafe-inline'; img-src 'self' data:" }
+  },
+  "bundle": { "active": true, "targets": "all", "icon": ["icons/icon.png", "icons/icon.ico", "icons/icon.icns"] }
+}
+

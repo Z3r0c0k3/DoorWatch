@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>NSLocalNetworkUsageDescription</key>
+    <string>같은 네트워크의 프론트2에 연결해 메모를 동기화하고, 허용한 미디어 제어와 클립보드 공유를 사용합니다.</string>
+</dict>
+</plist>

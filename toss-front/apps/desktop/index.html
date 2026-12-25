@@ -1,0 +1,201 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Front PORTAL</title>
+</head>
+<body>
+  <main>
+    <header>
+      <h1><img src="./icon.svg" width="29" height="29" alt="">Front PORTAL</h1>
+      <button id="status" class="status" title="연결 설정 열기">연결 확인 중</button>
+    </header>
+    <p id="startup-warning" class="error" role="status">메모 위젯을 준비하지 못했어요. 메인 창에서 메모를 이용하거나 앱을 다시 시작해 주세요.</p>
+    <nav aria-label="주 메뉴">
+      <button data-tab="notes" aria-pressed="true">메모</button>
+      <button data-tab="infra" aria-pressed="false">인프라 제어</button>
+      <button data-tab="settings" aria-pressed="false">연결 설정<span id="update-badge" hidden>새 버전</span></button>
+    </nav>
+    <section id="notes">
+      <div class="heading">
+        <div><h2>내 메모</h2><p id="summary"></p></div>
+        <div class="note-tools">
+          <button id="show-widget" class="secondary" title="바탕화면에 메모 위젯 열기" disabled>
+            <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true">
+              <rect x="2.5" y="3.5" width="15" height="13" rx="3"/><path d="M3 8h14m-9 0v8"/>
+            </svg>위젯 열기
+          </button>
+          <button id="new">＋ 새 메모</button>
+        </div>
+      </div>
+      <div id="list"></div>
+      <div id="empty" class="card" hidden>
+        <svg viewBox="0 0 48 48" aria-hidden="true">
+          <path fill="currentColor" opacity=".16" d="M6 11a5 5 0 0 1 5-5h26a5 5 0 0 1 5 5v19L30 42H11a5 5 0 0 1-5-5z"/>
+          <path fill="currentColor" d="M30 42v-8a4 4 0 0 1 4-4h8z"/>
+          <path stroke="currentColor" stroke-width="3" stroke-linecap="round" d="M16 17h16M16 24h10"/>
+        </svg>
+        <h3>첫 메모를 작성해 보세요</h3>
+        <p>오프라인에서도 이 컴퓨터에 저장돼요.</p>
+      </div>
+      <button id="sync" class="secondary" disabled>지금 동기화</button>
+      <p id="note-error" role="status" class="error"></p>
+    </section>
+    <section id="infra" hidden>
+      <div class="heading">
+        <div><h2 id="device-title">이 컴퓨터</h2><p id="hub"></p></div>
+        <button id="retry" class="secondary" hidden>다시 연결</button>
+      </div>
+      <p id="portal-error" class="error" role="status"></p>
+      <article class="card" id="mac-display" aria-labelledby="display-heading" hidden>
+        <div class="row">
+          <h3 id="display-heading">Mac 주 화면</h3>
+          <span id="display-current" role="status"></span>
+        </div>
+        <svg id="display-layout" viewBox="0 0 280 72" aria-hidden="true"></svg>
+        <div id="display-actions" class="actions" role="group" aria-label="주 화면 선택">
+          <button id="display-builtin" aria-pressed="false" disabled>MacBook 내장</button>
+          <button id="display-right" aria-pressed="false" disabled>오른쪽 모니터</button>
+        </div>
+        <label class="row" for="display-target">
+          오른쪽 버튼 대상
+          <select id="display-target" disabled></select>
+        </label>
+        <p id="display-hint"></p>
+        <p>주 화면을 바꿔도 모니터의 입력 소스는 그대로예요.</p>
+        <label class="row sync-row">
+          <strong>프론트2에서 전환 허용</strong>
+          <input id="display-enabled" type="checkbox" role="switch" aria-describedby="display-remote" disabled>
+        </label>
+        <p id="display-remote"></p>
+        <p id="display-error" role="alert" class="error"></p>
+        <p id="display-result" role="status"></p>
+      </article>
+      <article class="card">
+        <div class="row">
+          <h3>공유 클립보드</h3>
+          <button id="clear" class="link" hidden>공유 지우기</button>
+        </div>
+        <label class="row sync-row">
+          <strong id="clip-sync-label">자동 동기화</strong>
+          <span id="clip-mode" class="status">확인 중</span>
+          <input id="clip-sync" type="checkbox" role="switch" aria-labelledby="clip-sync-label"
+            aria-describedby="clip-mode clip-disclosure clip-scope" disabled>
+        </label>
+        <p id="clip-disclosure">켜면 새로 복사한 내용이 자동으로 공유돼요. 비밀번호도 포함될 수 있어요. Mac과 Windows 양쪽에서 켜면 서로의 클립보드를 덮어써요.</p>
+        <p id="clip-scope">페어링한 모든 PC가 최신 항목을 최대 15분간 받을 수 있어요. 받은 파일은 PC에 남아요.</p>
+        <p id="clip-auto-status" role="status"></p>
+        <p id="clip-sync-result" role="status"></p>
+        <div class="clip">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true">
+            <path d="M8 5H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-2M8 12h8M8 16h5"/>
+            <rect x="8" y="3" width="8" height="4" rx="1.5"/>
+          </svg>
+          <div><strong id="clip-title">공유된 항목이 없어요</strong><p id="clip-info"></p></div>
+        </div>
+        <div class="actions">
+          <button id="send" disabled>내 클립보드 보내기</button>
+          <button id="receive" class="secondary" disabled>클립보드 가져오기</button>
+        </div>
+        <p class="hint">텍스트, 이미지 또는 일반 파일 최대 16개 · 합계 32 MiB. 폴더는 압축한 뒤 복사하세요.</p>
+        <p id="clip-result" role="status"></p>
+        <p id="clip-background" hidden></p>
+      </article>
+      <article class="card">
+        <label class="row">
+          <strong>미디어 및 볼륨 제어</strong>
+          <input id="media" type="checkbox" role="switch" disabled>
+        </label>
+        <p>프론트2에서 이 컴퓨터의 재생, 곡 이동과 음량을 제어해요.</p>
+        <p id="mac-hint" hidden>macOS에서 제어가 안 되면 시스템 설정 → 개인정보 보호 및 보안 → 손쉬운 사용에서 Front PORTAL을 허용해 주세요.</p>
+        <p id="media-error" class="error" role="status"></p>
+        <p id="media-result" role="status"></p>
+      </article>
+    </section>
+    <section id="settings" hidden>
+      <article id="updates" class="card" aria-labelledby="updates-title">
+        <div class="row">
+          <div>
+            <h3 id="updates-title">앱 업데이트</h3>
+            <p id="update-current">설치 버전 확인 중…</p>
+          </div>
+          <button id="update-check" class="secondary" disabled>새 버전 확인</button>
+        </div>
+        <div id="update-offer" class="row" hidden>
+          <div>
+            <strong id="update-version"></strong>
+            <p id="update-size"></p>
+          </div>
+          <button id="update-install" aria-describedby="update-version update-size" disabled>지금 설치</button>
+        </div>
+        <p id="update-result" role="status"></p>
+        <details id="update-access">
+          <summary>GitHub 접근 설정<span id="update-source"></span></summary>
+          <p>GitHub CLI에 로그인하거나 이 PC의 자격 증명 저장소에 토큰을 저장하세요. 앱을 열면 자동으로 새 버전을 확인해요.</p>
+          <p id="update-permissions">Fine-grained 토큰은 <b>Z3r0c0k3/front-portal</b> 한 곳에만 Contents 읽기 권한을 주세요. 복사 전에는 클립보드 자동 동기화를 끄세요.</p>
+          <form id="update-token-form" autocomplete="off">
+            <label for="update-token">GitHub 토큰</label>
+            <div class="row">
+              <input id="update-token" type="password" placeholder="github_pat_…" required autocomplete="off"
+                spellcheck="false" autocapitalize="off" maxlength="256" aria-describedby="update-permissions">
+              <button id="update-save" disabled>저장</button>
+            </div>
+          </form>
+          <button id="update-clear" class="link danger" hidden>이 PC에서 저장한 토큰 삭제</button>
+        </details>
+      </article>
+      <article class="card">
+        <div class="row">
+          <h3>프론트2 연결</h3>
+          <button id="unlink" class="link danger" disabled>연결 해제</button>
+        </div>
+        <p id="paired"></p>
+        <form id="pair-form">
+          <p>프론트2의 PC 동기화 화면에서 연결 정보를 확인하세요.</p>
+          <label>프론트2 IP 주소<input id="address" placeholder="192.168.1.242" required autocomplete="off" spellcheck="false"></label>
+          <label>인증서 SHA-256 지문<input id="fingerprint" placeholder="64자리 지문" required autocomplete="off" spellcheck="false"></label>
+          <label>일회용 코드<input id="code" placeholder="6자리" required inputmode="numeric" autocomplete="off"></label>
+          <button id="pair">페어링</button>
+        </form>
+        <p id="pair-result" role="status"></p>
+      </article>
+      <article class="card">
+        <form id="name-form">
+          <label>프론트2에 표시할 기기 이름
+            <div class="row">
+              <input id="name" maxlength="48" placeholder="이 컴퓨터" autocomplete="off">
+              <button id="rename" class="secondary" disabled>저장</button>
+            </div>
+          </label>
+        </form>
+        <label class="row"><strong>로그인 시 실행</strong><input type="checkbox" role="switch" id="autostart"></label>
+        <p id="preferences-result" role="status"></p>
+      </article>
+    </section>
+  </main>
+  <dialog id="update-progress" aria-labelledby="update-progress-title">
+    <h2 id="update-progress-title">업데이트 준비 중</h2>
+    <p role="status">설치 파일을 내려받아 확인하고 있어요.</p>
+    <progress aria-label="업데이트 진행 중"></progress>
+  </dialog>
+  <dialog id="editor" aria-labelledby="editor-title">
+    <form id="edit-form">
+      <h2 id="editor-title">새 메모</h2>
+      <textarea id="body" placeholder="메모 내용" aria-label="메모 내용" required autofocus></textarea>
+      <div class="options">
+        <label><input type="checkbox" id="pinned">고정</label>
+        <label><input type="checkbox" id="checklist">체크리스트</label>
+      </div>
+      <p id="edit-error" role="alert" class="error"></p>
+      <button id="save-copy" class="secondary" type="button" hidden>새 메모로 저장</button>
+      <div class="actions">
+        <button id="save">저장</button>
+        <button id="cancel" type="button" class="secondary">취소</button>
+        <button id="delete" type="button" class="danger">삭제</button>
+      </div>
+    </form>
+  </dialog>
+  <script type="module" src="/src/main.ts"></script>
+</body>
+</html>

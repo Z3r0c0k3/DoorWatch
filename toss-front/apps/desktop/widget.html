@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Front PORTAL 메모</title>
+</head>
+<body>
+  <svg class="icons" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+    <symbol id="pin" viewBox="0 0 24 24"><path d="M8 4h8m-7 0v6l-3 4v1h12v-1l-3-4V4M12 15v6"/></symbol>
+    <symbol id="plus" viewBox="0 0 24 24"><path d="M5 12h14M12 5v14"/></symbol>
+    <symbol id="pop" viewBox="0 0 24 24"><path d="M12 5H6a2 2 0 0 0-2 2v11a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2v-6M14 4h6v6M20 4l-9 9"/></symbol>
+    <symbol id="close" viewBox="0 0 24 24"><path d="M6 6l12 12M6 18 18 6"/></symbol>
+    <symbol id="check" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="4"/><path d="m8 12 3 3 5-6"/></symbol>
+    <symbol id="refresh" viewBox="0 0 24 24"><path d="M20 10A8 8 0 1 0 18 17M20 4v6h-6"/></symbol>
+  </svg>
+  <header data-tauri-drag-region>
+    <time id="date"><span id="month"></span><strong id="day"></strong></time>
+    <div class="title"><h1>메모</h1><span id="weekday"></span></div>
+    <div class="tools">
+      <button type="button" id="top" aria-pressed="false" aria-label="항상 위에 표시" title="항상 위에 표시"><svg><use href="#pin"/></svg></button>
+      <button type="button" id="open" aria-label="Front PORTAL에서 메모 열기" title="Front PORTAL 열기"><svg><use href="#pop"/></svg></button>
+      <button type="button" id="hide" aria-label="위젯 숨기기" title="위젯 숨기기"><svg><use href="#close"/></svg></button>
+    </div>
+  </header>
+  <main>
+    <section id="browse" aria-label="메모 목록">
+      <div class="filters" role="group" aria-label="표시할 메모">
+        <button id="all" aria-pressed="true">전체 <span id="total">0</span></button>
+        <button id="pinned-only" aria-pressed="false">고정 <span id="pinned-total">0</span></button>
+      </div>
+      <div id="list"></div>
+      <div id="empty" hidden>
+        <svg viewBox="0 0 64 60" aria-hidden="true">
+          <rect x="7" y="10" width="40" height="43" rx="8" transform="rotate(-10 27 32)" fill="currentColor" opacity=".16"/>
+          <rect x="15" y="5" width="39" height="45" rx="8" fill="currentColor"/>
+          <path d="M25 17h19M25 25h14M25 33h8" stroke="white" stroke-width="3" stroke-linecap="round"/>
+          <circle cx="49" cy="43" r="12" fill="var(--paper)"/><circle cx="49" cy="43" r="10" fill="#ffbd47"/>
+          <path d="M49 39v8m-4-4h8" stroke="white" stroke-width="2.5" stroke-linecap="round"/>
+        </svg>
+        <strong id="empty-title">첫 메모를 남겨보세요</strong>
+        <span id="empty-detail">오프라인에서도 이 컴퓨터에 저장돼요.</span>
+      </div>
+      <footer>
+        <button id="sync" type="button" title="지금 동기화" disabled><svg><use href="#refresh"/></svg><span id="status">확인 중</span></button>
+        <button type="button" id="new" class="primary" title="새 메모 (Ctrl/⌘ N)"><svg><use href="#plus"/></svg>새 메모</button>
+      </footer>
+    </section>
+    <form id="edit" hidden>
+      <textarea id="body" placeholder="기억할 내용을 적어보세요." aria-label="메모 내용" required></textarea>
+      <div class="options">
+        <label><input type="checkbox" id="pinned">고정</label>
+        <label><input type="checkbox" id="checklist">체크리스트</label>
+      </div>
+      <footer>
+        <button id="cancel" type="button">취소</button>
+        <button id="retry" type="button" class="primary" hidden>편집 재시도</button>
+        <button id="copy" type="button" hidden>새 메모로 저장</button>
+        <button id="save" class="primary" type="submit" title="저장 (Ctrl/⌘ Enter)">저장</button>
+      </footer>
+    </form>
+    <p id="error" role="alert" hidden></p>
+  </main>
+  <div id="resize" aria-hidden="true"><svg viewBox="0 0 16 16"><path d="m4 13 9-9m-4 9 4-4"/></svg></div>
+  <script type="module" src="/src/widget.ts"></script>
+</body>
+</html>

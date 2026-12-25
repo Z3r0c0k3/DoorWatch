@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "device_id": "mac-device-uuid",
+  "token": "pairing-token",
+  "since": 0,
+  "changes": [{
+    "id": "note-uuid",
+    "base_revision": 0,
+    "change_id": "change-uuid",
+    "body": "회의 메모",
+    "pinned": true,
+    "checklist": false,
+    "deleted": false
+  }]
+}

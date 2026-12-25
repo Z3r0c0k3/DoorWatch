@@ -1,0 +1,18 @@
+{
+  "version": 1,
+  "acknowledged": ["change-uuid"],
+  "events": [{
+    "sequence": 1,
+    "note": {
+      "id": "note-uuid",
+      "body": "회의 메모",
+      "pinned": true,
+      "checklist": false,
+      "revision": 1,
+      "change_id": "change-uuid",
+      "deleted": false,
+      "conflict_of": null
+    }
+  }],
+  "cursor": 1
+}

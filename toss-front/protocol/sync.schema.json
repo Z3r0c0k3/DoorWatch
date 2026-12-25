@@ -1,0 +1,72 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://frontconsole.dev/protocol/sync-v1.schema.json",
+  "title": "Front Console Sync v1",
+  "oneOf": [
+    { "$ref": "#/$defs/request" },
+    { "$ref": "#/$defs/response" }
+  ],
+  "$defs": {
+    "change": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "base_revision", "change_id", "body", "pinned", "checklist", "deleted"],
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "base_revision": { "type": "integer", "minimum": 0 },
+        "change_id": { "type": "string", "minLength": 1 },
+        "body": { "type": "string" },
+        "pinned": { "type": "boolean" },
+        "checklist": { "type": "boolean" },
+        "deleted": { "type": "boolean" }
+      }
+    },
+    "note": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "body", "pinned", "checklist", "revision", "change_id", "deleted", "conflict_of"],
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "body": { "type": "string" },
+        "pinned": { "type": "boolean" },
+        "checklist": { "type": "boolean" },
+        "revision": { "type": "integer", "minimum": 1 },
+        "change_id": { "type": "string", "minLength": 1 },
+        "deleted": { "type": "boolean" },
+        "conflict_of": { "type": ["string", "null"] }
+      }
+    },
+    "event": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["sequence", "note"],
+      "properties": {
+        "sequence": { "type": "integer", "minimum": 1 },
+        "note": { "$ref": "#/$defs/note" }
+      }
+    },
+    "request": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["version", "device_id", "token", "since", "changes"],
+      "properties": {
+        "version": { "const": 1 },
+        "device_id": { "type": "string", "minLength": 1 },
+        "token": { "type": "string", "minLength": 1 },
+        "since": { "type": "integer", "minimum": 0 },
+        "changes": { "type": "array", "maxItems": 100, "items": { "$ref": "#/$defs/change" } }
+      }
+    },
+    "response": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["version", "acknowledged", "events", "cursor"],
+      "properties": {
+        "version": { "const": 1 },
+        "acknowledged": { "type": "array", "items": { "type": "string" } },
+        "events": { "type": "array", "maxItems": 200, "items": { "$ref": "#/$defs/event" } },
+        "cursor": { "type": "integer", "minimum": 0 }
+      }
+    }
+  }
+}

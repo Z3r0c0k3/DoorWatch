@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Original Toss_App_Icon.png from https://brand.toss.im/ (Toss-App-Icon.zip).
+     Place the full square in the visible 72 / 108 of the adaptive layer. -->
+<inset xmlns:android="http://schemas.android.com/apk/res/android"
+    android:drawable="@drawable/ic_launcher_toss"
+    android:inset="16.6667%" />
