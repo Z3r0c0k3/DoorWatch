@@ -22,11 +22,10 @@ docker compose pull
 docker compose up -d
 ```
 
-기존 토스 프론트 2와 같은 주소와 인증서를 유지하면서 공통 로그인을 처음 설정할 때만 다음 두 명령을 추가로 실행하세요.
+기존 토스 프론트 2와 같은 주소와 인증서를 유지하면서 공통 로그인을 처음 설정할 때만 다음 명령을 실행하세요. 설정에 성공하면 서버를 자동으로 재시작합니다.
 
 ```sh
-docker compose exec doorwatch password
-docker compose restart doorwatch
+docker compose exec doorwatch python -m doorwatch password && docker compose restart doorwatch
 ```
 
 HTTPS를 **처음 설정하는 서버**에서는 다음 명령을 사용하세요. 예시 IP를 실제 서버 사설 IPv4로 바꿉니다.
