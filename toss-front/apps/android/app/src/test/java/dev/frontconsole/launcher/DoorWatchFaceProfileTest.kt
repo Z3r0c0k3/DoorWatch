@@ -58,10 +58,10 @@ class DoorWatchFaceProfileTest {
         val quality = DoorWatchFaceQuality
         assertNull(quality.toneCurve(120.0))
         assertNull(quality.toneCurve(0.0))
-        assertFalse(quality.sceneUsable(0.0))
-        assertFalse(quality.canConfirmEmpty(24.0, 0))
-        assertFalse(quality.canConfirmEmpty(240.0, 0))
-        assertTrue(quality.canConfirmEmpty(100.0, 0))
+        assertFalse(quality.hasDetail(0.0, 0.0))
+        assertFalse(quality.hasDetail(8.0, 0.1))
+        assertTrue(quality.hasDetail(8.0, 4.0))
+        assertTrue((requireNotNull(quality.toneCurve(8.0))[8].toInt() and 255) > 12)
         assertFalse(quality.usableCrop(30.0, 1.0))
         assertFalse(quality.usableCrop(8.0, 7.0))
         assertTrue(quality.usableCrop(30.0, 12.0))
@@ -73,8 +73,9 @@ class DoorWatchFaceProfileTest {
     }
 
     @Test fun anotherPersonBehindTheOwnerCannotTriggerAnAbsence() {
-        for (count in 1..3) {
-            assertFalse(DoorWatchFaceQuality.canConfirmEmpty(100.0, count))
+        val profile = DoorWatchFaceProfile.decode(front.encode())
+        for (count in 2..3) {
+            assertNull(FaceRead.scene(count, 24.0, false)!!.matches(profile))
         }
     }
 }

@@ -22,6 +22,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.asExecutor
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import org.opencv.android.OpenCVLoader
@@ -50,7 +52,7 @@ internal object DoorWatchFaceStore {
 internal fun DoorWatchFaceCapture(
     enabled: Boolean,
     enrolling: Boolean,
-    onSample: (Boolean?, String) -> Unit,
+    onSample: (Boolean?, String, Double, Long) -> Unit,
     onEnrolled: () -> Unit
 ) {
     if (!enabled) return
@@ -60,17 +62,24 @@ internal fun DoorWatchFaceCapture(
     val enrolled by rememberUpdatedState(onEnrolled)
     LaunchedEffect(owner, enrolling) {
         owner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-            sample(null, "카메라 준비 중")
-            try {
-                captureFaces(context, owner, enrolling, { present, message -> sample(present, message) })
-                if (enrolling) enrolled()
-            } catch (e: CancellationException) {
-                sample(null, "얼굴 인식 일시 중지")
-                throw e
-            } catch (_: LinkageError) {
-                sample(null, "이 기기에서 얼굴 인식 엔진을 실행할 수 없습니다.")
-            } catch (_: Exception) {
-                sample(null, "카메라와 등록 정보를 확인하고 다시 시도해 주세요.")
+            fun pause(message: String) = sample(null, message, 0.0, SystemClock.elapsedRealtime())
+            pause("카메라 준비 중")
+            while (isActive) {
+                try {
+                    captureFaces(context, owner, enrolling) { present, message, turn, capturedAt ->
+                        sample(present, message, turn, capturedAt)
+                    }
+                    if (enrolling) enrolled()
+                    break
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: LinkageError) {
+                    pause("이 기기에서 얼굴 인식 엔진을 실행할 수 없습니다.")
+                    break
+                } catch (_: Exception) {
+                    pause("얼굴 분석이 중단되어 다시 연결합니다. 카메라 권한과 얼굴 등록을 확인해 주세요.")
+                    delay(2_000L)
+                }
             }
         }
     }
@@ -84,7 +93,7 @@ private suspend fun captureFaces(
     context: Context,
     owner: LifecycleOwner,
     enrolling: Boolean,
-    sample: (Boolean?, String) -> Unit
+    sample: (Boolean?, String, Double, Long) -> Unit
 ) {
     val profile = if (enrolling) null else withContext(Dispatchers.IO) { DoorWatchFaceStore.load(context) }
     val enrollment = DoorWatchFaceProfile.Enrollment()
@@ -102,44 +111,58 @@ private suspend fun captureFaces(
         .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_RGBA_8888)
         .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
         .build()
-    val results = Channel<FaceRead>(Channel.CONFLATED)
+    val results = Channel<AnalyzedFrame>(Channel.CONFLATED)
     var nextFrame = 0L
+    var exposure: DoorWatchExposure? = null
+    var failures = 0
     try {
         analysis.setAnalyzer(faceWorker.asExecutor()) { image ->
             try {
                 val now = SystemClock.elapsedRealtime()
                 if (now >= nextFrame) {
                     nextFrame = now + 400
+                    var light = Double.NaN
                     val reading = try {
-                        engine.read(image, enrolling)
+                        engine.read(image, enrolling) { light = it }
                     } catch (_: Exception) {
-                        FaceRead("영상 분석 오류", unavailable = true)
+                        null
                     }
-                    results.trySend(reading)
+                    results.trySend(AnalyzedFrame(now, reading, light))
                 }
             } finally {
                 image.close()
             }
         }
-        provider.bindToLifecycle(owner, lens.cameraSelector, analysis)
+        val camera = provider.bindToLifecycle(owner, lens.cameraSelector, analysis)
+        exposure = DoorWatchExposure(camera)
         while (true) {
-            val reading = withTimeoutOrNull(3000) { results.receive() }
+            // A stalled CameraX session needs to be unbound and rebound.
+            val (capturedAt, reading, light) = withTimeoutOrNull(3_000L) { results.receive() }
+                ?: error("Camera frame timeout")
+            if (reading == null) {
+                enrollment.interrupt()
+                sample(null, "영상 분석 오류 · 경계 상태 유지 중", 0.0, capturedAt)
+                if (++failures >= 3) error("Repeated analysis failure")
+                continue
+            }
+            failures = 0
+            if (light.isFinite()) exposure.observe(light, capturedAt)
             when {
-                reading == null || reading.unavailable -> {
+                reading.unavailable -> {
                     enrollment.interrupt()
-                    sample(null, reading?.message ?: "카메라 응답 대기 중")
+                    sample(null, reading.message, 0.0, capturedAt)
                 }
                 profile != null -> {
-                    val present = reading.face?.let { profile.matches(it, reading.turn) } == true
+                    val present = reading.matches(profile) == true
                     sample(present, when {
                         reading.face == null -> reading.message
                         present -> "등록된 얼굴 확인"
-                        else -> "등록된 얼굴과 다릅니다."
-                    })
+                        else -> "본인 확인 중 · 카메라 쪽을 바라봐 주세요."
+                    }, reading.turn, capturedAt)
                 }
                 reading.face == null -> {
                     enrollment.interrupt()
-                    sample(null, reading.message)
+                    sample(null, reading.message, 0.0, capturedAt)
                 }
                 else -> {
                     val template = enrollment.add(reading.face, reading.turn)
@@ -147,23 +170,19 @@ private suspend fun captureFaces(
                         withContext(Dispatchers.IO) { DoorWatchFaceStore.save(context, template) }
                         return
                     }
-                    sample(null, enrollment.message)
+                    sample(null, enrollment.message, 0.0, capturedAt)
                 }
             }
         }
     } finally {
+        exposure?.close()
         analysis.clearAnalyzer()
         provider.unbind(analysis)
         results.cancel()
     }
 }
 
-private class FaceRead(
-    val message: String,
-    val face: DoorWatchFaceTemplate? = null,
-    val turn: Double = 0.0,
-    val unavailable: Boolean = false
-)
+private data class AnalyzedFrame(val capturedAt: Long, val reading: FaceRead?, val light: Double)
 
 private class FaceNetworks(context: Context) {
     init { check(OpenCVLoader.initLocal()) }
@@ -174,6 +193,7 @@ private class FaceNetworks(context: Context) {
     private val recognizer = model(context, "face_recognition_sface_2021dec.onnx") {
         FaceRecognizerSF.create(it, "")
     }
+    private val contrast = Imgproc.createCLAHE(1.8, Size(4.0, 4.0))
 
     private fun correctLight(source: Mat, output: Mat, luma: Double): Mat {
         val curve = DoorWatchFaceQuality.toneCurve(luma) ?: return source
@@ -184,6 +204,30 @@ private class FaceNetworks(context: Context) {
             return output
         } finally {
             lut.release()
+        }
+    }
+
+    // Work on luminance to preserve colour. The small aligned crop is
+    // denoised before amplifying its shadows and local contrast.
+    private fun liftShadows(source: Mat, output: Mat, light: Double, crop: Boolean) {
+        val channels = Mat()
+        val luminance = Mat()
+        val lifted = Mat()
+        val enhanced = Mat()
+        try {
+            Imgproc.cvtColor(source, channels, Imgproc.COLOR_BGR2YCrCb)
+            Core.extractChannel(channels, luminance, 0)
+            if (crop) Imgproc.GaussianBlur(luminance, luminance, Size(3.0, 3.0), 0.65)
+            val corrected = correctLight(luminance, lifted, light)
+            contrast.apply(corrected, enhanced)
+            Core.addWeighted(corrected, 0.52, enhanced, 0.48, 0.0, luminance)
+            Core.insertChannel(luminance, channels, 0)
+            Imgproc.cvtColor(channels, output, Imgproc.COLOR_YCrCb2BGR)
+        } finally {
+            enhanced.release()
+            lifted.release()
+            luminance.release()
+            channels.release()
         }
     }
 
@@ -200,7 +244,7 @@ private class FaceNetworks(context: Context) {
         }
     }
 
-    fun read(image: ImageProxy, enrolling: Boolean): FaceRead {
+    fun read(image: ImageProxy, enrolling: Boolean, meter: (Double) -> Unit): FaceRead {
         val plane = image.planes[0]
         check(plane.pixelStride == 4 && plane.buffer.isDirect)
         val rgba = Mat(image.height, image.width, CvType.CV_8UC4, plane.buffer, plane.rowStride.toLong())
@@ -223,38 +267,42 @@ private class FaceNetworks(context: Context) {
             if (scale < 1.0) Imgproc.resize(frame, frame, Size(), scale, scale, Imgproc.INTER_AREA)
             Imgproc.cvtColor(frame, gray, Imgproc.COLOR_BGR2GRAY)
             val light = Core.mean(gray).`val`[0]
-            if (!DoorWatchFaceQuality.sceneUsable(light)) {
-                return FaceRead("카메라와 조명을 확인해 주세요.", unavailable = true)
-            }
+            meter(light)
             detector.setInputSize(frame.size())
-            detector.detect(correctLight(frame, corrected, light), faces)
+            val scene = if (light < 65.0) {
+                liftShadows(frame, corrected, light, crop = false)
+                corrected
+            } else correctLight(frame, corrected, light)
+            detector.detect(scene, faces)
             val count = if (faces.empty()) 0 else faces.rows()
-            if (count != 1) {
-                // Someone approaching behind the owner must not start the disarm timer.
-                if (DoorWatchFaceQuality.canConfirmEmpty(light, count)) {
-                    return FaceRead("카메라 정면을 바라봐 주세요.")
-                }
-                val message = if (count > 1) "한 분만 카메라 앞에 서 주세요."
-                    else "조명을 조절해 주세요. 확인될 때까지 현재 경계 상태를 유지해요."
-                return FaceRead(message, unavailable = true)
-            }
+            FaceRead.scene(count, light, enrolling)?.let { return it }
             val points = FloatArray(15)
             faces.get(0, 0, points)
             if (points[2] < (if (enrolling) 96f else 64f)) {
-                return FaceRead("조금 더 가까이 와 주세요.", unavailable = true)
+                return FaceRead("조금 더 가까이 와 주세요.")
             }
             val turn = DoorWatchFaceQuality.turn(points)
-                ?: return FaceRead("얼굴을 카메라 쪽으로 조금 돌려 주세요.", unavailable = true)
+                ?: return FaceRead("얼굴을 카메라 쪽으로 조금 돌려 주세요.")
             // Crop the original, not the scene-corrected frame. A bright
             // background and a dark face need independent exposure correction.
             recognizer.alignCrop(frame, faces, aligned)
             Imgproc.cvtColor(aligned, gray, Imgproc.COLOR_BGR2GRAY)
             Core.meanStdDev(gray, mean, deviation)
             val cropLight = mean.toArray()[0]
-            if (!DoorWatchFaceQuality.usableCrop(cropLight, deviation.toArray()[0])) {
-                return FaceRead("얼굴 쪽의 조명을 조절해 주세요.", unavailable = true)
+            meter(minOf(light, cropLight))
+            if (!DoorWatchFaceQuality.hasDetail(cropLight, deviation.toArray()[0])) {
+                return FaceRead("얼굴의 윤곽이 보이지 않습니다. 카메라 쪽을 바라봐 주세요.")
             }
-            recognizer.feature(correctLight(aligned, corrected, cropLight), feature)
+            val input = if (cropLight < 65.0) {
+                liftShadows(aligned, corrected, cropLight, crop = true)
+                corrected
+            } else correctLight(aligned, corrected, cropLight)
+            Imgproc.cvtColor(input, gray, Imgproc.COLOR_BGR2GRAY)
+            Core.meanStdDev(gray, mean, deviation)
+            if (!DoorWatchFaceQuality.usableCrop(mean.toArray()[0], deviation.toArray()[0])) {
+                return FaceRead("얼굴이 선명하게 보이지 않습니다.")
+            }
+            recognizer.feature(input, feature)
             val raw = FloatArray(DoorWatchFaceTemplate.DIMENSIONS)
             check(feature.total() == raw.size.toLong())
             feature.get(0, 0, raw)

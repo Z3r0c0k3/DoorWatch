@@ -28,6 +28,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Popup
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -49,6 +52,19 @@ internal fun DoorWatchCard() {
     val state = watch.status
     val colors = tone(watch.code)
     val label = watch.code?.label ?: watch.label
+    val detail = when {
+        state == null -> watch.label
+        state.code !in listOf(DoorWatchCode.GREEN, DoorWatchCode.IDLE) -> state.cameraLabel
+        state.mode != "auto" -> "수동 선택"
+        watch.enrolling -> "등록 중"
+        !watch.registered -> "얼굴 등록 필요"
+        !watch.permitted -> "권한 필요"
+        watch.remainingSeconds != null -> if (watch.remainingSeconds == 0) "해제 확인 중" else "해제까지 ${watch.remainingSeconds}초"
+        state.presence == true -> "자동 · 본인 확인"
+        state.presence == false -> "자동 · 자리 비움"
+        watch.feedback.startsWith("여러 얼굴") -> "여러 얼굴 · 유지"
+        else -> "자동 · 판정 대기"
+    }
     Surface(Modifier.fillMaxSize(), shape = Tokens.cardShape, color = colors.background,
         contentColor = colors.foreground, border = colors.border) {
         BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -65,16 +81,12 @@ internal fun DoorWatchCard() {
                     Spacer(Modifier.width(8.dp))
                 }
                 Column(horizontalAlignment = if (compact) Alignment.CenterHorizontally else Alignment.Start) {
-                    Text("DoorWatch", fontWeight = FontWeight.SemiBold, maxLines = 1,
+                    Text(if (!showDetail && state?.mode == "auto") detail else "DoorWatch",
+                        fontWeight = FontWeight.SemiBold, maxLines = 1,
                         fontSize = if (compact) 11.sp else 13.sp, lineHeight = 16.sp)
                     Text(label, fontWeight = FontWeight.Bold, maxLines = 1,
                         fontSize = if (compact) 11.sp else 16.sp, lineHeight = 20.sp, overflow = TextOverflow.Ellipsis)
                     if (showDetail && state != null) {
-                        val detail = when (state.code) {
-                            DoorWatchCode.GREEN, DoorWatchCode.IDLE ->
-                                if (state.mode == "auto") "얼굴 자동" else "수동 선택"
-                            else -> state.cameraLabel
-                        }
                         Text(detail, fontSize = 11.sp, lineHeight = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
@@ -150,9 +162,11 @@ private fun DoorWatchDetails(watch: DoorWatch) {
             !watch.permitted -> "권한 필요"
             state == null -> "서버 연결 대기"
             state.mode != "auto" -> "얼굴 자동 선택 필요"
+            watch.remainingSeconds == 0 -> "해제 응답 확인 중"
+            watch.remainingSeconds != null -> "미인식 · 해제까지 ${watch.remainingSeconds}초"
             state.presence == true -> "본인 확인됨"
             state.presence == false -> "자리 비움"
-            else -> "확인 중"
+            else -> "판정 대기 · 경계 상태 유지"
         })
     }
     watch.problem?.let { Text(it, Modifier.padding(top = 8.dp), color = Tokens.danger) }
@@ -184,6 +198,7 @@ private fun DoorWatchModes(watch: DoorWatch, busy: Boolean, select: (String) -> 
 internal fun DoorWatchDialog(watch: DoorWatch, dismiss: () -> Unit) {
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
     var input by remember { mutableStateOf("") }
     var address by remember { mutableStateOf("") }
     var checkedOrigin by remember { mutableStateOf("") }
@@ -194,26 +209,61 @@ internal fun DoorWatchDialog(watch: DoorWatch, dismiss: () -> Unit) {
     var unlocked by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
     var requestEnrollment by remember { mutableStateOf(false) }
+    var requestVerification by remember { mutableStateOf(false) }
+    var lockGeneration by remember { mutableIntStateOf(0) }
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { allowed ->
         watch.permitted = allowed
         watch.enrolling = allowed && requestEnrollment && unlocked
         requestEnrollment = false
         error = if (allowed) null else "얼굴 인식을 사용하려면 카메라 권한을 허용해 주세요."
     }
-    DisposableEffect(watch) {
+    fun stopVerification() {
+        if (requestVerification || watch.verifying || watch.verificationPassed) watch.cancelVerification()
+        requestVerification = false
+    }
+    fun lockManagement() {
+        lockGeneration++
+        input = ""
+        unlocked = false
+        confirmDelete = false
+        requestEnrollment = false
+        stopVerification()
+        if (watch.enrolling) {
+            watch.enrolling = false
+            watch.resetSample()
+        }
+    }
+    DisposableEffect(watch, lifecycle) {
+        val observer = LifecycleEventObserver { _, event ->
+            // The system camera permission dialog can pause an enrollment.
+            if (event == Lifecycle.Event.ON_STOP ||
+                (event == Lifecycle.Event.ON_PAUSE && !requestEnrollment)) lockManagement()
+        }
+        lifecycle.addObserver(observer)
         onDispose {
-            if (watch.enrolling) {
-                watch.enrolling = false
-                watch.resetSample()
+            lifecycle.removeObserver(observer)
+            lockManagement()
+        }
+    }
+    LaunchedEffect(requestVerification, watch.verificationPassed, watch.verifying) {
+        if (!requestVerification) return@LaunchedEffect
+        when {
+            watch.verificationPassed -> {
+                // Never use an automatic presence update to unlock management.
+                unlocked = watch.registered && watch.permitted && watch.client != null &&
+                    lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
+                stopVerification()
+            }
+            !watch.verifying -> {
+                stopVerification()
+                error = "얼굴 확인을 마치지 못했어요. 다시 시도하거나 비밀번호로 잠금을 풀어 주세요."
             }
         }
     }
     LaunchedEffect(unlocked) {
         if (unlocked) {
             delay(120_000L)
-            unlocked = false
-            confirmDelete = false
-            watch.enrolling = false
+            lockManagement()
         }
     }
     fun perform(action: suspend () -> Unit) {
@@ -243,7 +293,7 @@ internal fun DoorWatchDialog(watch: DoorWatch, dismiss: () -> Unit) {
                 fontSize = 18.sp, fontWeight = FontWeight.Bold)
             Text("자동 모드에서 이 앱을 화면에 띄우면 본인을 확인해요. 얼굴 특징은 이 기기에만 암호화해 저장하고 서버에는 등록 여부와 확인 결과만 보내요.",
                 color = Tokens.subdued, fontSize = 14.sp, lineHeight = 21.sp)
-            if ((watch.enrolling || watch.monitoring) && watch.feedback.isNotBlank()) {
+            if (!requestVerification && (watch.enrolling || watch.monitoring) && watch.feedback.isNotBlank()) {
                 Text(watch.feedback, Modifier.padding(vertical = 12.dp), color = Tokens.accent,
                     fontWeight = FontWeight.Bold)
             }
@@ -262,6 +312,30 @@ internal fun DoorWatchDialog(watch: DoorWatch, dismiss: () -> Unit) {
             val needsPin = !legacy && previous == null && checkedPin.isEmpty()
             Text(if (!paired) "DoorWatch 서버에 연결" else "등록 정보 관리",
                 Modifier.padding(top = 12.dp), fontSize = 16.sp, fontWeight = FontWeight.Bold)
+            if (requestVerification) {
+                Text(watch.verificationPrompt, Modifier.padding(top = 12.dp)
+                    .semantics { liveRegion = LiveRegionMode.Polite },
+                    color = Tokens.accent, fontWeight = FontWeight.Bold)
+                if (watch.feedback.isNotBlank()) {
+                    Text(watch.feedback, Modifier.padding(top = 6.dp), color = Tokens.subdued, fontSize = 14.sp)
+                }
+                OutlinedButton({ stopVerification() }, Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
+                    Text("얼굴 확인 취소")
+                }
+                return@item
+            }
+            if (paired && watch.registered && watch.permitted) {
+                Button({
+                    input = ""
+                    error = null
+                    requestVerification = true
+                    watch.startVerification()
+                }, Modifier.fillMaxWidth().padding(vertical = 6.dp), enabled = !busy) {
+                    Text("얼굴로 관리 잠금 해제")
+                }
+                Text("12초 안에 안내에 따라 고개를 움직여 주세요. 이 기기에서만 확인해요.",
+                    color = Tokens.subdued, fontSize = 14.sp, lineHeight = 21.sp)
+            }
             if (!legacy && previous == null) {
                 OutlinedTextField(address, {
                     address = it.take(160)
@@ -283,6 +357,7 @@ internal fun DoorWatchDialog(watch: DoorWatch, dismiss: () -> Unit) {
             }
             Button({
                 val value = input
+                val submittedAt = lockGeneration
                 input = ""
                 perform {
                     if (needsPin) {
@@ -304,7 +379,9 @@ internal fun DoorWatchDialog(watch: DoorWatch, dismiss: () -> Unit) {
                             }
                             watch.pair(code)
                         }
-                        unlocked = true
+                        // A sign-in started before leaving the app may still finish in the background.
+                        unlocked = submittedAt == lockGeneration &&
+                            lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
                     }
                 }
             }, enabled = !busy && (if (needsPin) address.isNotBlank() else input.isNotBlank())) {
@@ -321,6 +398,8 @@ internal fun DoorWatchDialog(watch: DoorWatch, dismiss: () -> Unit) {
             }
         }
         if (paired && unlocked) item {
+            Text("관리 잠금이 풀렸어요. 2분이 지나거나 창을 닫으면 다시 잠겨요.",
+                Modifier.padding(top = 12.dp), color = Tokens.subdued, fontSize = 14.sp, lineHeight = 21.sp)
             when {
                 watch.enrolling -> OutlinedButton({
                     watch.enrolling = false

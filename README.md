@@ -19,8 +19,7 @@ DoorWatch는 방문 카메라 영상을 집 안의 서버에서 분석한다. Wi
    ```sh
    docker compose pull
    docker compose up -d
-   docker compose exec doorwatch password
-   docker compose restart doorwatch
+   docker compose exec doorwatch python -m doorwatch password && docker compose restart doorwatch
    ```
 
 3. **처음 HTTPS를 설정하는 Docker 서버**는 카메라 설정을 마친 후 아래 두 명령을 사용한다. `192.168.0.20`을 `.env`의 `DOORWATCH_LAN_IP`와 같은 실제 서버 사설 IPv4로 바꾼다.
@@ -88,7 +87,7 @@ Windows 에이전트는 감지 직전 맨 앞에 있던 전체화면 창을 [개
 
 [DoorWatch desktop 워크플로](https://github.com/Z3r0c0k3/DoorWatch/actions/workflows/desktop.yml)는 PC 앱 관련 코드가 `main`에 푸시되거나 `main`에서 수동 실행될 때마다 각 플랫폼에서 테스트와 패키징을 진행한다. 압축을 풀고 실제 실행 파일의 `--self-test`까지 통과해야 릴리스를 만든다. 버전 앞 두 자리는 `pyproject.toml`에서, 마지막 자리는 워크플로 실행 번호에서 가져온다. PR은 빌드만 수행한다.
 
-배포 작업에서만 저장소 시크릿 `DOORWATCH_RELEASE_KEY`를 사용한다. 검증 키는 `doorwatch/release_key.py`에 있다. 개인 키를 교체하면 구버전 앱이 새 서명을 확인할 수 없으므로 키 전환 절차를 별도로 준비한다. Android 변경 사항은 [Front PORTAL PR #2](https://github.com/Z3r0c0k3/front-portal/pull/2)에 병합됐다. 서명된 Android 앱은 [Front PORTAL 릴리스](https://github.com/Z3r0c0k3/front-portal/releases/latest)에서 받는다.
+배포 작업에서만 저장소 시크릿 `DOORWATCH_RELEASE_KEY`를 사용한다. 검증 키는 `doorwatch/release_key.py`에 있다. 개인 키를 교체하면 구버전 앱이 새 서명을 확인할 수 없으므로 키 전환 절차를 별도로 준비한다. 얼굴 자동 해제와 등록 정보 관리 변경은 [Front PORTAL PR #3](https://github.com/Z3r0c0k3/front-portal/pull/3)에서 확인할 수 있다. 서명된 Android 앱은 [Front PORTAL 릴리스](https://github.com/Z3r0c0k3/front-portal/releases/latest)에서 받는다.
 
 PC 앱의 빌드와 업데이트 대상은 Windows x64와 Apple Silicon Mac(arm64)이다.
 
@@ -100,7 +99,7 @@ uv run --no-sync python packaging/build.py
 
 ## 소스 구성과 경계 모드
 
-이 저장소의 `doorwatch/`는 서버와 PC 수신기다. `toss-front/`에는 [Front PORTAL의 2ec51a1](https://github.com/Z3r0c0k3/front-portal/commit/2ec51a11c641363becd2c12edf2862abc2c76136) 전체 소스를 포함했다. 서브모듈을 추가로 내려받을 필요가 없다. 서버용 [NanoDet](https://huggingface.co/opencv/object_detection_nanodet)은 `models/person.onnx`와 [배포 라이선스](models/LICENSE-NanoDet.txt)에 포함되어 있다. Android용 두 모델은 최초 빌드 중 지정된 버전을 내려받아 SHA-256을 확인하고 APK에 넣는다.
+이 저장소의 `doorwatch/`는 서버와 PC 수신기다. `toss-front/`에는 [Front PORTAL의 3c825f5](https://github.com/Z3r0c0k3/front-portal/commit/3c825f583343eca0c7a1f3b35fed9c3beaa0866a) 전체 소스를 포함했다. 서브모듈을 추가로 내려받을 필요가 없다. 서버용 [NanoDet](https://huggingface.co/opencv/object_detection_nanodet)은 `models/person.onnx`와 [배포 라이선스](models/LICENSE-NanoDet.txt)에 포함되어 있다. Android용 두 모델은 최초 빌드 중 지정된 버전을 내려받아 SHA-256을 확인하고 APK에 넣는다.
 
 PC의 **경계 제어**, 웹 허브, 프론트 2의 **모든 기기의 경계 모드**에서 선택한 모드는 같은 서버에 연결된 모든 기기에 적용된다. 프론트 2에서는 얼굴 관리 잠금 상태에서도 모드를 바꿀 수 있으므로 기기 접근을 제한한다. 8766 데모에서는 실사용 모드를 바꿀 수 없다.
 
@@ -108,7 +107,7 @@ PC의 **경계 제어**, 웹 허브, 프론트 2의 **모든 기기의 경계 �
 | --- | --- |
 | 경계 | 토스 프론트의 얼굴 인식과 관계없이 방문 경보를 보낸다. 처음 설치했을 때의 기본값이다. |
 | 해제 | 활성 경보를 끝내고 화면 전환과 방문 알림을 중지한다. 문짝 추적과 연결 이상 표시는 계속된다. |
-| 얼굴 자동 | 등록한 얼굴 한 명이 연속 확인되면 경계를 켜고, 5초 동안 계속 미인식되면 해제한다. 프론트가 연결되지 않았거나 얼굴이 미등록이면 기존 경계 상태를 유지한다. 카메라 오류, 권한 거부, 여러 얼굴 감지, 밝기 부족으로 판정이 보류된 동안에도 경계 상태는 바뀌지 않는다. |
+| 얼굴 자동 | 등록한 얼굴 한 명이 연속 확인되면 경계를 켜고, 5초 동안 계속 미인식되면 해제한다. 프론트가 연결되지 않았거나 얼굴이 미등록이면 기존 경계 상태를 유지한다. 카메라 오류, 권한 거부, 여러 얼굴 감지로 판정이 보류된 동안에도 경계 상태는 바뀌지 않는다. 카메라가 정상 작동하는 동안 어두워서 본인이 확인되지 않으면 미인식으로 센다. |
 
 수동 선택은 다시 **얼굴 자동**을 고를 때까지 유지한다. 선택한 모드만 `.doorwatch/mode`에 저장한다. 자동 모드로 서버를 재시작하면 새 판정이 들어올 때까지 경계를 켜 둔다. 자동 모드로 직접 전환할 때는 첫 판정까지 직전 경계 상태를 유지한다. 터미널에서는 해당 서버와 연결된 `agent.toml`이 있는 폴더에서 아래 명령으로 제어한다.
 
@@ -276,7 +275,11 @@ uv run --extra desktop python -m doorwatch agent --apply
 
 프론트 2가 자체 카메라로 얼굴을 대조한다. 사진과 영상은 저장하거나 전송하지 않는다. 얼굴 특징과 연결 정보는 Android Keystore 키로 암호화해 기기 내 백업 제외 영역에 저장한다. 서버에는 등록 여부와 확인 결과만 보고한다. 0.5초 이상 연속 일치하면 경계를 켜고, 5초 이상 연속 미인식되면 해제한다. 3.5초 이상 보고가 없으면 연속 확인을 다시 시작한다.
 
-조금 어두운 장면은 밝기를 보정한다. 너무 어둡거나 분석에 실패해 판정이 보류되면 기존 경계 상태를 유지한다. 조명이나 가림에 따라 오인식할 수 있으며, 사진이나 영상 재생을 구별하는 생체 감지 기능은 없다. 화면 노출 방지가 특히 중요할 때는 수동 **경계**를 사용한다.
+Front PORTAL 0.10.1부터 상세 창을 닫은 상태에서도 위젯에서 해제까지 남은 예상 시간을 확인할 수 있다. Front PORTAL이 화면에 떠 있어야 한다. 자동 모드를 유지하므로 본인이 다시 확인되면 경계를 켠다. 판정이 보류되면 카메라와 연결 상태를 확인한다.
+
+어두운 장면과 얼굴 영역의 명암을 따로 보정한다. 기기가 노출 보정을 지원하면 촬영 중 노출을 단계적으로 조절한다. 얼굴이 가려지거나 조도가 너무 낮으면 자리에 있어도 경계가 해제될 수 있다. 사진이나 영상 재생을 확실히 구별하는 생체 감지 기능은 없다. 화면 노출 방지가 특히 중요할 때는 수동 **경계**를 사용한다.
+
+등록한 얼굴이 있으면 **등록 정보 관리 → 얼굴로 관리 잠금 해제**를 누른 뒤 12초 안에 정면을 보고, 한쪽으로 고개를 살짝 돌린 뒤 다시 정면을 본다. 자동 모드의 과거 일치 기록은 사용하지 않는다. 공통 비밀번호나 기존 연결 코드도 사용할 수 있다. 앱을 벗어나거나 창을 닫거나 2분이 지나면 다시 잠긴다.
 
 서버 IP나 인증서를 교체하기 전에 기존 연결로 **관리 잠금 해제 → 얼굴 정보 삭제 → 연결 해제**를 진행한다. 서버의 `.doorwatch/front.pem`에는 개인 키도 들어 있으므로 기기로 복사하지 않는다. 교체 후 새 지문을 확인하고 다시 로그인해 얼굴을 등록한다.
 

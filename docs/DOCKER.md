@@ -11,12 +11,13 @@ docker compose pull
 docker compose up -d
 ```
 
-**프론트 2를 연결했지만 공통 비밀번호가 아직 없는 경우** 아래 두 명령을 추가로 실행한다. 현재 주소, 인증서, 기존 연결 코드와 얼굴 등록을 유지한다. 비밀번호는 12~128자로 정하고 터미널에 두 번 입력한다. 서버가 출력한 주소와 SHA-256 인증서 지문을 기기에서 대조한다.
+**프론트 2를 연결했지만 공통 비밀번호가 아직 없는 경우** 아래 명령을 실행한다. 설정에 성공하면 서버를 자동으로 재시작한다. 현재 주소, 인증서, 기존 연결 코드와 얼굴 등록을 유지한다. 비밀번호는 12~128자로 정하고 터미널에 두 번 입력한다. 서버가 출력한 주소와 SHA-256 인증서 지문을 기기에서 대조한다.
 
 ```bash
-docker compose exec doorwatch password
-docker compose restart doorwatch
+docker compose exec doorwatch python -m doorwatch password && docker compose restart doorwatch
 ```
+
+`exec`는 실행할 프로그램을 직접 지정해야 한다. `executable file not found in $PATH`가 떴다면 위 명령에서 `python -m doorwatch`를 빠뜨리지 않았는지 확인한다. 이미지와 카메라 설정을 다시 설치할 필요는 없다.
 
 `./data/.doorwatch/front.json`이 없는 서버는 아래 **4. HTTPS와 공통 로그인 설정**으로 진행한다. 기존에 쓰던 IP가 바뀌면 **주소 이전과 인증서 교체**를 먼저 확인한다.
 
@@ -106,7 +107,7 @@ curl --cacert ./data/.doorwatch/front.pem https://192.168.0.20:8767/api/access
 
 - **Windows x64와 Apple Silicon Mac**에서 **PC 연결**에 서버 IP와 비밀번호를 입력하고 **로그인**을 누른다. 지문을 확인한 후에만 전송을 승인한다.
 - **브라우저**에서 위 HTTPS 주소를 직접 열고 인증서 정보를 확인한 뒤 비밀번호를 입력한다. HTTP 8765에는 공통 비밀번호를 입력하지 않는다.
-- **토스 프론트 2**에서 **인프라 제어 → DoorWatch → 서버 확인**으로 지문을 대조한 후 **지문 확인 후 로그인**을 누른다. [프론트 2 안내](../toss-front/apps/android/DOORWATCH.md)에 따라 얼굴을 등록하고 **얼굴 자동**을 선택한다. Android 앱 배포는 [Front PORTAL PR #2](https://github.com/Z3r0c0k3/front-portal/pull/2)의 병합과 별도 릴리스를 확인한다.
+- **토스 프론트 2**에서 **인프라 제어 → DoorWatch → 서버 확인**으로 지문을 대조한 후 **지문 확인 후 로그인**을 누른다. [프론트 2 안내](../toss-front/apps/android/DOORWATCH.md)에 따라 얼굴을 등록하고 **얼굴 자동**을 선택한다. Android 앱은 [Front PORTAL 릴리스](https://github.com/Z3r0c0k3/front-portal/releases/latest)에서 받는다. 이미 얼굴 자동 모드를 쓰는 서버에는 프론트 0.10.1의 자동 해제와 관리 인증을 위해 재설정할 항목이 없다.
 
 실제 카메라를 켜고 **경계**를 선택한다. 정상은 초록 Green, 문짝만 움직이면 노랑 Yellow다. Yellow에서 창이 바뀌지 않는지 확인한다. 문틈에 손을 잠깐 보이거나 사람이 감지되면 빨강 Red가 된다. [PC 프로토콜](../README.md#프로토콜)을 켠 기기에서만 설정한 동작을 실행한다. 검정 Black이 계속되면 서버와 카메라의 연결을 점검한다.
 

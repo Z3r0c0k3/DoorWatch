@@ -9,13 +9,12 @@ import kotlin.math.roundToInt
 internal object DoorWatchFaceQuality {
     // Preserve highlights and true black. Limit amplification in severe underexposure.
     fun toneCurve(luma: Double): ByteArray? {
-        if (!luma.isFinite() || luma < 5.0 || luma >= 95.0) return null
-        val gamma = (ln(95.0 / 255.0) / ln(luma / 255.0)).coerceIn(0.55, 1.0)
+        if (!luma.isFinite() || luma < 2.0 || luma >= 95.0) return null
+        val gamma = (ln(95.0 / 255.0) / ln(luma / 255.0)).coerceIn(0.45, 1.0)
         return ByteArray(256) { (255.0 * (it / 255.0).pow(gamma)).roundToInt().toByte() }
     }
 
-    fun sceneUsable(luma: Double) = luma in 5.0..250.0
-    fun canConfirmEmpty(luma: Double, faces: Int) = faces == 0 && luma in 35.0..225.0
+    fun hasDetail(luma: Double, contrast: Double) = luma in 2.0..250.0 && contrast >= 2.0
     fun usableCrop(luma: Double, contrast: Double) = luma in 12.0..240.0 && contrast >= 5.0
 
     // YuNet columns 4..9 hold the eyes and nose. Project onto the eye line so
