@@ -46,6 +46,9 @@ class ReleaseTests(unittest.TestCase):
         )
 
     def test_native_selection_and_rollback_rejection(self):
+        self.assertEqual(
+            set(json.loads(self.raw)["targets"]), {"windows-x64", "macos-arm64"}
+        )
         installer = json.loads(self.raw)["installers"]["windows-x64"]
         self.assertEqual(installer["name"], INSTALLER)
         self.assertEqual(installer["size"], 7)
@@ -57,6 +60,16 @@ class ReleaseTests(unittest.TestCase):
         for version in ["0.2.19", "0.2.20", "0.3.0"]:
             with patch.object(updates, "VERSION", version):
                 self.assertIsNone(self.parse())
+
+    def test_macos_only_targets_apple_silicon(self):
+        with patch.object(sys, "platform", "darwin"):
+            with patch("platform.machine", return_value="arm64"):
+                self.assertEqual(updates.platform_id(), "macos-arm64")
+            with (
+                patch("platform.machine", return_value="x86_64"),
+                self.assertRaises(ValueError),
+            ):
+                updates.platform_id()
 
     def test_wrong_key_altered_manifest_and_asset_mismatch(self):
         with self.assertRaises(ValueError):

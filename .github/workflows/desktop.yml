@@ -41,7 +41,6 @@ jobs:
         include:
           - {runner: windows-2025, target: windows-x64}
           - {runner: macos-15, target: macos-arm64}
-          - {runner: macos-15-intel, target: macos-x64}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -54,13 +53,6 @@ jobs:
         with:
           version: "0.13.9"
           enable-cache: false
-      - name: Isolate the Intel Mac cryptography build from Python's bundled OpenSSL
-        if: matrix.target == 'macos-x64'
-        # The Intel build uses the sdist. Two different libssl.3.dylib versions
-        # would collide in the frozen app's Frameworks directory.
-        run: |
-          echo "OPENSSL_DIR=$(brew --prefix openssl@3)" >> "$GITHUB_ENV"
-          echo "OPENSSL_STATIC=1" >> "$GITHUB_ENV"
       - name: Install desktop dependencies only
         run: uv sync --frozen --extra desktop --extra build --python "${{ steps.python.outputs.python-path }}"
       - name: Test the agent on the native runner
@@ -135,4 +127,4 @@ jobs:
           gh release create "$tag" --target "$GITHUB_SHA" --latest \
             --title "DoorWatch $VERSION" --notes-file packaging/RELEASE.md \
             dist/DoorWatch-Setup-x64.exe dist/DoorWatch-windows-x64.zip dist/DoorWatch-macos-arm64.zip \
-            dist/DoorWatch-macos-x64.zip dist/update.json dist/update.json.sig
+            dist/update.json dist/update.json.sig

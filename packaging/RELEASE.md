@@ -4,7 +4,6 @@
 | --- | --- |
 | Windows x64 | **`DoorWatch-Setup-x64.exe`** |
 | Apple Silicon Mac | `DoorWatch-macos-arm64.zip` |
-| Intel Mac | `DoorWatch-macos-x64.zip` |
 
 Windows는 **설치 프로그램**을 실행하고 시작 메뉴에서 **DoorWatch Agent**를 여세요. 기존 ZIP 사용자는 실행 중인 앱을 종료한 후 설치하면 됩니다. `DoorWatch-windows-x64.zip`은 기존 사용자와 앱 내 업데이트용입니다. macOS는 압축을 풀고 `DoorWatch.app`을 사용자 응용 프로그램 폴더에 옮깁니다.
 

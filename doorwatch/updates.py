@@ -110,11 +110,8 @@ def has_token() -> bool:
 def platform_id():
     if sys.platform == "win32" and platform.machine().lower() in {"amd64", "x86_64"}:
         return "windows-x64"
-    if sys.platform == "darwin":
-        if platform.machine().lower() == "arm64":
-            return "macos-arm64"
-        if platform.machine().lower() == "x86_64":
-            return "macos-x64"
+    if sys.platform == "darwin" and platform.machine().lower() == "arm64":
+        return "macos-arm64"
     raise ValueError("이 프로세서용 DoorWatch 업데이트가 없습니다.")
 
 

@@ -14,7 +14,8 @@ class PackageTests(unittest.TestCase):
     def test_release_platforms_match_archives(self):
         platform = build["platform_name"]
         self.assertEqual(platform("win32", "AMD64"), "windows-x64")
-        self.assertEqual(platform("darwin", "x86_64"), "macos-x64")
+        with self.assertRaises(RuntimeError):
+            platform("darwin", "x86_64")
         self.assertEqual(platform("darwin", "arm64"), "macos-arm64")
         with self.assertRaises(RuntimeError):
             platform("win32", "arm64")

@@ -23,7 +23,6 @@ def platform_name(system: str, machine: str) -> str:
     names = {
         ("win32", "amd64"): "windows-x64",
         ("win32", "x86_64"): "windows-x64",
-        ("darwin", "x86_64"): "macos-x64",
         ("darwin", "arm64"): "macos-arm64",
     }
     if key not in names:

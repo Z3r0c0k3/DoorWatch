@@ -12,7 +12,7 @@ from pathlib import Path
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 ROOT = Path(__file__).resolve().parent.parent
-TARGETS = ("windows-x64", "macos-arm64", "macos-x64")
+TARGETS = ("windows-x64", "macos-arm64")
 INSTALLER = "DoorWatch-Setup-x64.exe"
 
 

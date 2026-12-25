@@ -10,7 +10,6 @@
 | --- | --- |
 | Windows x64 | [DoorWatch-Setup-x64.exe](https://github.com/Z3r0c0k3/DoorWatch/releases/latest/download/DoorWatch-Setup-x64.exe) |
 | Apple Silicon Mac | [DoorWatch-macos-arm64.zip](https://github.com/Z3r0c0k3/DoorWatch/releases/latest/download/DoorWatch-macos-arm64.zip) |
-| Intel Mac | [DoorWatch-macos-x64.zip](https://github.com/Z3r0c0k3/DoorWatch/releases/latest/download/DoorWatch-macos-x64.zip) |
 
 1. **Windows**에서 설치 프로그램을 실행한다. 현재 사용자 계정의 `%LOCALAPPDATA%\Programs\DoorWatch`에 설치되며 시작 메뉴에 **DoorWatch Agent**가 추가된다. 원하면 바탕 화면 바로 가기도 선택한다. 제거할 때는 Windows 설정의 **앱 → 설치된 앱**을 사용한다. 기존 ZIP 사용자도 설치형으로 전환하려면 이전 프로그램을 종료하고 EXE를 한 번 실행한다. 릴리스의 `DoorWatch-windows-x64.zip`은 앱 내 업데이트 및 기존 배포본과의 호환에 사용한다.
 2. **macOS**에서는 ZIP을 풀고 `DoorWatch.app`을 쓰기 가능한 `~/Applications`로 옮겨 실행한다. 자동 교체를 위해 앱 이름과 폴더 구조를 유지한다. Windows Authenticode 인증서와 Apple Developer ID 공증은 적용하지 않았다. macOS 앱은 임시 서명 후 무결성을 검사한다.
@@ -36,7 +35,7 @@
 
 배포 작업에서만 저장소 시크릿 `DOORWATCH_RELEASE_KEY`를 사용한다. 검증 키는 `doorwatch/release_key.py`에 있다. 개인 키를 교체하면 구버전 앱이 새 서명을 확인할 수 없으므로 키 전환 절차를 별도로 준비한다. Android 빌드와 배포는 [Front PORTAL](https://github.com/Z3r0c0k3/front-portal/pull/1)에서 관리한다.
 
-Intel Mac에서 직접 빌드할 때는 Python이 포함한 OpenSSL과 충돌하지 않도록 [cryptography의 정적 링크 안내](https://cryptography.io/en/latest/installation/#building-cryptography-on-macos)를 따른다. Homebrew의 `openssl@3`과 Rust를 설치한 후 첫 동기화 전에 `export OPENSSL_DIR="$(brew --prefix openssl@3)" OPENSSL_STATIC=1`을 실행한다. 이전에 동적 링크로 빌드했다면 `uv cache clean cryptography` 후 `uv sync --reinstall-package cryptography --extra desktop --extra build --frozen`으로 다시 빌드한다.
+PC 앱의 빌드와 업데이트 대상은 Windows x64와 Apple Silicon Mac(arm64)이다.
 
 ```sh
 uv sync --extra desktop --extra build --frozen
