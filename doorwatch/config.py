@@ -4,12 +4,15 @@ import ipaddress
 import math
 import os
 import secrets
+import sys
 import tomllib
 from dataclasses import dataclass, replace
 from pathlib import Path
 from urllib.parse import quote, urlsplit
 
-MODEL = Path("models/person.onnx")
+MODEL = (
+    Path(sys._MEIPASS) if getattr(sys, "frozen", False) else Path(".")
+) / "models/person.onnx"
 DEMO_PORT = 8766
 
 

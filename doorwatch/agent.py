@@ -118,7 +118,8 @@ class Receiver:
         return "offline" if notify else None
 
 
-async def run_agent(config: AgentConfig, *, demo=False, apply=False):
+async def run_agent(config: AgentConfig, *, demo=False, apply=False, on_state=None):
+    """Subscribe to the server. A UI observer receives validated states or None on loss."""
     receiver = Receiver(demo)
     tls = _tls(config)
 
@@ -151,7 +152,10 @@ async def run_agent(config: AgentConfig, *, demo=False, apply=False):
                                 )
                             break
                         data = msg.json()
-                        await handle(receiver.update(data))
+                        action = receiver.update(data)
+                        if on_state:
+                            on_state(data)
+                        await handle(action)
                         change = receiver.mode_update(data)
                         if change and apply:
                             await asyncio.to_thread(
@@ -165,6 +169,8 @@ async def run_agent(config: AgentConfig, *, demo=False, apply=False):
                         retry = 1
             except (aiohttp.ClientError, OSError, TimeoutError) as exc:
                 log.warning("서버에 다시 연결합니다 (%s).", type(exc).__name__)
+            if on_state:
+                on_state(None)
             await handle(receiver.disconnected())
             await asyncio.sleep(retry)
             retry = min(retry * 2, 8)
