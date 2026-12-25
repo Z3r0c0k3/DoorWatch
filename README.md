@@ -36,6 +36,8 @@
 
 배포 작업에서만 저장소 시크릿 `DOORWATCH_RELEASE_KEY`를 사용한다. 검증 키는 `doorwatch/release_key.py`에 있다. 개인 키를 교체하면 구버전 앱이 새 서명을 확인할 수 없으므로 키 전환 절차를 별도로 준비한다. Android 빌드와 배포는 [Front PORTAL](https://github.com/Z3r0c0k3/front-portal/pull/1)에서 관리한다.
 
+Intel Mac에서 직접 빌드할 때는 Python이 포함한 OpenSSL과 충돌하지 않도록 [cryptography의 정적 링크 안내](https://cryptography.io/en/latest/installation/#building-cryptography-on-macos)를 따른다. Homebrew의 `openssl@3`과 Rust를 설치한 후 첫 동기화 전에 `export OPENSSL_DIR="$(brew --prefix openssl@3)" OPENSSL_STATIC=1`을 실행한다. 이전에 동적 링크로 빌드했다면 `uv cache clean cryptography` 후 `uv sync --reinstall-package cryptography --extra desktop --extra build --frozen`으로 다시 빌드한다.
+
 ```sh
 uv sync --extra desktop --extra build --frozen
 uv run --no-sync python desktop_entry.py
