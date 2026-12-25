@@ -1,0 +1,33 @@
+services:
+  doorwatch:
+    image: "${DOORWATCH_IMAGE:-ghcr.io/z3r0c0k3/doorwatch:latest}"
+    init: true
+    restart: unless-stopped
+    stop_grace_period: 20s
+    user: "10001:10001"
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,noexec,size=64m,mode=1777
+    volumes:
+      - type: bind
+        source: ./data
+        target: /data
+        bind:
+          create_host_path: false
+    environment:
+      # The Front certificate contains the LXC address. Bind inside Docker separately.
+      DOORWATCH_FRONT_BIND: "0.0.0.0"
+      OPENCV_FOR_THREADS_NUM: "${DOORWATCH_CV_THREADS:-2}"
+    ports:
+      # Set DOORWATCH_LAN_IP to the LXC's LAN IPv4 in .env before pairing.
+      - "${DOORWATCH_LAN_IP:-127.0.0.1}:8765:8765/tcp"
+      - "${DOORWATCH_LAN_IP:-127.0.0.1}:8767:8767/tcp"
+    logging:
+      driver: local
+      options:
+        max-size: "10m"
+        max-file: "3"

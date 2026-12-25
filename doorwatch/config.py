@@ -4,15 +4,15 @@ import ipaddress
 import math
 import os
 import secrets
-import sys
-import tomllib
 from dataclasses import dataclass, replace
 from pathlib import Path
 from urllib.parse import quote, urlsplit
 
-MODEL = (
-    Path(sys._MEIPASS) if getattr(sys, "frozen", False) else Path(".")
-) / "models/person.onnx"
+from .agent_config import AgentConfig, _read
+
+__all__ = ["DEMO_PORT", "MODEL", "AgentConfig", "ServerConfig", "initialize"]
+
+MODEL = Path(__file__).resolve().parent.parent / "models/person.onnx"
 DEMO_PORT = 8766
 
 
@@ -23,6 +23,7 @@ def initialize(directory: Path = Path(".")) -> None:
             "server.toml 또는 agent.toml이 존재합니다. 기존 설정을 유지합니다."
         )
     token = secrets.token_urlsafe(24)
+    listen = "0.0.0.0" if os.getenv("DOORWATCH_CONTAINER") == "1" else "127.0.0.1"
     contents = {
         server: f"""# C200E 카메라 정보 → RTSP 내부 주소 (아이디와 비밀번호 제외)
 # 예시 형식은 rtsp://192.168.0.50:554/카메라에_표시된_경로
@@ -32,7 +33,7 @@ rtsp_username = ''
 rtsp_password = ''
 
 # Doorwatch 서버와 PC·허브 연결 설정
-host = "127.0.0.1"
+host = "{listen}"
 port = 8765
 token = "{token}"
 owner_name = "사용자"  # 자동 전환 알림에 사용할 이름
@@ -65,27 +66,6 @@ space = 1  # macOS의 안전한 데스크탑 번호 (1~9)
             encoding="utf-8",
         ) as output:
             output.write(text)
-
-
-def _read(path: Path) -> dict:
-    try:
-        data = tomllib.loads(path.read_text(encoding="utf-8-sig"))
-    except (tomllib.TOMLDecodeError, UnicodeError):
-        raise ValueError(
-            f"{path.name}의 TOML 문법과 UTF-8 인코딩을 확인하세요."
-        ) from None
-    token = data.get("token")
-    if (
-        not isinstance(token, str)
-        or not token.isascii()
-        or not 20 <= len(token) <= 128
-        or not token.isprintable()
-        or " " in token
-    ):
-        raise ValueError(
-            "token은 영문, 숫자, 기호로 구성된 20~128자의 연결 코드여야 합니다."
-        )
-    return data
 
 
 def _number(value, low, high):
@@ -219,37 +199,4 @@ class ServerConfig:
             or not _number(config.clear_seconds, 1, 120)
         ):
             raise ValueError("hits는 1~10의 정수, clear_seconds는 1~120초입니다.")
-        return config
-
-
-@dataclass(frozen=True, repr=False)
-class AgentConfig:
-    url: str
-    token: str
-    space: int = 1
-    ca_file: str | None = None
-
-    @classmethod
-    def load(cls, path=Path("agent.toml")):
-        try:
-            config = cls(**_read(path))
-            url = urlsplit(config.url)
-            if (
-                url.scheme not in ("ws", "wss")
-                or not url.hostname
-                or url.port == 0
-                or url.username is not None
-                or url.query
-                or url.fragment
-                or url.path != "/ws"
-            ):
-                raise ValueError
-        except (TypeError, AttributeError, ValueError):
-            raise ValueError(
-                "agent.toml의 연결 코드와 ws(s)://호스트:포트/ws 주소를 확인하세요."
-            ) from None
-        if config.ca_file is not None and not isinstance(config.ca_file, str):
-            raise ValueError("ca_file에 인증서 파일 경로를 입력하세요.")
-        if type(config.space) is not int or not 1 <= config.space <= 9:
-            raise ValueError("space는 1~9의 정수여야 합니다.")
         return config

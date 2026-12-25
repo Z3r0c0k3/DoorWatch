@@ -1,0 +1,28 @@
+# The checkout also contains live camera settings, pairing keys, and desktop builds.
+# Only the server runtime and its locked dependencies belong in the build context.
+**
+!Dockerfile
+!.dockerignore
+!pyproject.toml
+!uv.lock
+!doorwatch/
+doorwatch/**
+!doorwatch/__init__.py
+!doorwatch/__main__.py
+!doorwatch/agent_config.py
+!doorwatch/agent.py
+!doorwatch/config.py
+!doorwatch/desktop.py
+!doorwatch/guard.py
+!doorwatch/health.py
+!doorwatch/hub.html
+!doorwatch/layout.py
+!doorwatch/motion.py
+!doorwatch/pairing.py
+!doorwatch/region.py
+!doorwatch/server.py
+!doorwatch/vision.py
+!models/
+models/**
+!models/person.onnx
+!models/LICENSE-NanoDet.txt

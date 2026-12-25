@@ -84,7 +84,11 @@ def _person_score(net, frame, roi) -> float:
 
 def _load_net(model: Path):
     weights = np.frombuffer(_verify(model.read_bytes()), dtype=np.uint8)
-    return cv2.dnn.readNetFromONNX(weights)
+    net = cv2.dnn.readNetFromONNX(weights)
+    if os.getenv("DOORWATCH_CONTAINER") == "1":
+        net.setPreferableBackend(cv2.dnn.DNN_BACKEND_OPENCV)
+        net.setPreferableTarget(cv2.dnn.DNN_TARGET_CPU)
+    return net
 
 
 def check_frames(config: ServerConfig, images: list[Path]) -> None:

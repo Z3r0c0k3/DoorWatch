@@ -8,22 +8,26 @@ from pathlib import Path
 
 def self_test():
     import tkinter
+    from importlib.util import find_spec
 
     import certifi
-    import cv2
 
-    from doorwatch import app, localserver, replacement, updates  # noqa: F401
-    from doorwatch.config import MODEL
+    from doorwatch import app, replacement, updates  # noqa: F401
     from doorwatch.version import VERSION
-    from doorwatch.vision import _verify
 
     tkinter.Tcl().eval("info patchlevel")
     assert Path(certifi.where()).is_file()
-    assert Path(app.__file__).with_name("hub.html").is_file()
-    _verify(MODEL.read_bytes())
-    if not cv2.videoio_registry.hasBackend(cv2.CAP_FFMPEG):
-        raise RuntimeError("The RTSP backend is missing from this package.")
-    assert not cv2.dnn.readNetFromONNX(str(MODEL)).empty()
+    if getattr(sys, "frozen", False):
+        for module in (
+            "doorwatch.server",
+            "doorwatch.vision",
+            "doorwatch.config",
+            "doorwatch.localserver",
+            "cv2",
+            "numpy",
+        ):
+            if find_spec(module) is not None:
+                raise RuntimeError("Unexpected server dependency in agent: " + module)
     if sys.platform == "win32":
         import pythoncom  # noqa: F401
         import win32com.client  # noqa: F401

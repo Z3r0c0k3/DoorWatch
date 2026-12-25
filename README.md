@@ -2,26 +2,30 @@
 
 문이 조금 움직이거나 문틈에 변화가 보이면 Windows는 일반 창을 최소화하고 Mac은 지정한 데스크탑으로 이동한다. 두 PC에 알림을 보내고 홈 허브는 빨간 경보 화면을 표시한다. 경보가 끝나도 PC 화면은 자동 복귀하지 않는다.
 
-## PC 앱 설치
+## PC 에이전트 설치
 
-[최신 릴리스](https://github.com/Z3r0c0k3/DoorWatch/releases/latest)에서 운영체제에 맞는 ZIP을 내려받는다. 비공개 저장소를 볼 수 있는 GitHub 계정으로 로그인해야 한다. PC 앱에는 방문 감지 서버와 수신기가 모두 들어 있다. Python이나 별도 모델을 설치할 필요가 없다.
+[최신 릴리스](https://github.com/Z3r0c0k3/DoorWatch/releases/latest)에서 운영체제에 맞는 파일을 내려받는다. 비공개 저장소에 접근할 수 있는 GitHub 계정이 필요하다. Windows와 macOS 앱은 경계 제어, PC 연결, 업데이트를 담당한다. 방문 영상 처리와 토스 프론트 연결은 [Proxmox LXC용 Docker 서버](docs/DOCKER.md) 또는 별도로 실행한 Python 서버가 담당한다.
 
-| 환경 | 파일 |
+| 환경 | 설치 파일 |
 | --- | --- |
-| Windows x64 | `DoorWatch-windows-x64.zip` |
-| Apple Silicon Mac | `DoorWatch-macos-arm64.zip` |
-| Intel Mac | `DoorWatch-macos-x64.zip` |
+| Windows x64 | [DoorWatch-Setup-x64.exe](https://github.com/Z3r0c0k3/DoorWatch/releases/latest/download/DoorWatch-Setup-x64.exe) |
+| Apple Silicon Mac | [DoorWatch-macos-arm64.zip](https://github.com/Z3r0c0k3/DoorWatch/releases/latest/download/DoorWatch-macos-arm64.zip) |
+| Intel Mac | [DoorWatch-macos-x64.zip](https://github.com/Z3r0c0k3/DoorWatch/releases/latest/download/DoorWatch-macos-x64.zip) |
 
-1. **앱 위치** · ZIP을 풀고 Windows에서는 `DoorWatch` 폴더 전체를, macOS에서는 `DoorWatch.app`을 쓰기 가능한 곳에 옮긴다. 예를 들어 Windows에서는 사용자 계정의 프로그램 폴더, Mac에서는 `~/Applications`를 쓸 수 있다. Windows에서는 폴더 안의 `DoorWatch.exe`를 실행한다. 자동 교체를 위해 앱 이름과 폴더 구조를 유지하고 개인 파일은 앱과 분리한다. Windows Authenticode 인증서와 Apple Developer ID 공증은 적용하지 않았다. macOS 앱은 임시 서명한 뒤 패키지 무결성을 검사한다.
-2. **기존 서버에 연결** · **PC 연결 → agent.toml 불러오기 → 저장하고 연결**을 누른다. 다른 PC에서 연결할 때는 아래 LAN 설정을 따른다. **경계 제어**에서 원하는 모드를 선택하고, 방문 감지 시 실제 전환을 원한다면 **이 PC에서 화면 전환과 시스템 알림 사용**을 체크한다. 다른 PC에서도 각각 설정한다.
-3. **서버도 앱에서 실행** · 서버용 PC 한 대에서만 사용한다. 새 설치라면 **로컬 서버 → server.toml 편집**으로 두 설정 파일을 만들고 카메라 주소와 계정을 입력한다. 기존 서버를 옮길 때는 **설정 폴더**에 기존 `server.toml`, `agent.toml`과 `.doorwatch/`의 `front.json`, `front.pem`, `mode`가 있으면 함께 복사한다. 인증서도 기존 상대 경로를 유지한다. 중복 실행을 피하려면 같은 포트를 쓰는 기존 서버를 종료한 뒤 **서버 시작**을 누른다. **앱 실행 시 로컬 서버 시작**을 선택할 수도 있다. 서버를 실행하는 앱을 종료하면 다른 PC도 감지 신호를 받을 수 없다.
-4. **프론트 연결** · **로컬 서버 → 연결 코드 복사**를 눌러 프론트 앱의 **인프라 제어 → DoorWatch**에 붙여 넣는다. 처음 코드를 만들었다면 서버를 다시 시작한다. 서버가 따로 실행되고 있으면 해당 서버에서 아래 `front-pair` 명령을 사용한다.
+1. **Windows**에서 설치 프로그램을 실행한다. 현재 사용자 계정의 `%LOCALAPPDATA%\Programs\DoorWatch`에 설치되며 시작 메뉴에 **DoorWatch Agent**가 추가된다. 원하면 바탕 화면 바로 가기도 선택한다. 제거할 때는 Windows 설정의 **앱 → 설치된 앱**을 사용한다. 기존 ZIP 사용자도 설치형으로 전환하려면 이전 프로그램을 종료하고 EXE를 한 번 실행한다. 릴리스의 `DoorWatch-windows-x64.zip`은 앱 내 업데이트 및 기존 배포본과의 호환에 사용한다.
+2. **macOS**에서는 ZIP을 풀고 `DoorWatch.app`을 쓰기 가능한 `~/Applications`로 옮겨 실행한다. 자동 교체를 위해 앱 이름과 폴더 구조를 유지한다. Windows Authenticode 인증서와 Apple Developer ID 공증은 적용하지 않았다. macOS 앱은 임시 서명 후 무결성을 검사한다.
+3. **PC 연결 → agent.toml 불러오기 → 저장하고 연결**을 누른다. 서버에서 만든 파일을 쓰고 주소의 호스트는 실제 서버의 LAN IP로 지정한다. **경계 제어**에서 모드를 선택하고, 방문 감지 시 실제 전환을 원하면 **이 PC에서 화면 전환과 시스템 알림 사용**을 체크한다.
 
-설정 폴더는 Windows의 `%LOCALAPPDATA%\DoorWatch`, macOS의 `~/Library/Application Support/DoorWatch`다. 이 폴더에 카메라 계정과 연결 코드가 있으므로 Git에 넣거나 공유하지 않는다. 설치 폴더와 설정 폴더는 서로 다른 경로여야 한다.
+기존 v0.2.2에서 PC 앱의 서버를 사용했다면 먼저 [서버 이전 절차](docs/DOCKER.md)를 확인한다. PC 에이전트는 서버를 시작하지 않는다. Windows의 `%LOCALAPPDATA%\DoorWatch`와 macOS의 `~/Library/Application Support/DoorWatch`에 있는 기존 설정은 자동으로 지우지 않는다. 카메라 계정과 프론트 키는 서버에만 보관한다.
+
+### 서버 배포
+
+- **Proxmox LXC** · [Compose 파일](compose.yaml)과 [설치·이전 안내](docs/DOCKER.md)를 사용한다. 기본 이미지는 `ghcr.io/z3r0c0k3/doorwatch:latest`이며 Linux amd64 CPU에서 실행한다. 설치 또는 업데이트 후 `docker compose ps`로 상태를 확인한다.
+- **Python** · 아래 실제 설치 절차에 따라 서버에만 `vision` 의존성을 설치한다. 토스 프론트 연결 코드는 서버에서 발급한다.
 
 ### 앱 업데이트
 
-**업데이트** 탭에서 **업데이트 확인 → 설치하고 다시 시작**을 누른다. **앱 시작 시와 4시간마다 자동으로 확인하고 설치**를 켜면 다음 실행부터 정기적으로 업데이트하며, 옵션을 켠 직후에도 한 번 확인한다. 설치 중 잠시 감지가 중단될 수 있다. 업데이트 전 실행 중이던 로컬 서버는 새 앱이 다시 시작한다.
+**업데이트** 탭에서 **업데이트 확인 → 설치하고 다시 시작**을 누른다. **앱 시작 시와 4시간마다 자동으로 확인하고 설치**를 켜면 즉시 한 번 확인한 뒤 정기적으로 확인한다. 설치 중에는 해당 PC에서 잠시 알림을 받을 수 없다. 독립적으로 실행되는 서버와 다른 PC는 계속 동작한다.
 
 - 이미 `gh auth login`을 완료했다면 그 계정을 이용할 수 있다. GitHub CLI가 없다면 [세분화된 토큰 생성 화면](https://github.com/settings/personal-access-tokens/new)에서 이 저장소만 선택하고 **Contents → Read-only** 권한을 부여한다. 앱에서 **토큰 저장**을 누르면 Windows 자격 증명 관리자 또는 macOS 키체인에 보관한다. [GitHub 릴리스 파일 읽기 권한 안내](https://docs.github.com/en/rest/releases/assets#get-a-release-asset)를 참고한다.
 - 앱은 내장된 공개 키로 `update.json.sig`를 확인하고, 서명된 `update.json`의 버전·플랫폼·크기·SHA-256을 대조한다. 새 버전만 별도 폴더에서 준비한 뒤 기존 앱을 교체한다. 새 프로세스가 8초 안에 종료되면 이전 앱으로 복구를 시도한다. 복구한 실행에서는 자동 설치를 건너뛴다. 문제가 생기면 설정 폴더의 `update.log`를 확인한다.
@@ -33,7 +37,7 @@
 배포 작업에서만 저장소 시크릿 `DOORWATCH_RELEASE_KEY`를 사용한다. 검증 키는 `doorwatch/release_key.py`에 있다. 개인 키를 교체하면 구버전 앱이 새 서명을 확인할 수 없으므로 키 전환 절차를 별도로 준비한다. Android 빌드와 배포는 [Front PORTAL](https://github.com/Z3r0c0k3/front-portal/pull/1)에서 관리한다.
 
 ```sh
-uv sync --all-extras --frozen
+uv sync --extra desktop --extra build --frozen
 uv run --no-sync python desktop_entry.py
 uv run --no-sync python packaging/build.py
 ```

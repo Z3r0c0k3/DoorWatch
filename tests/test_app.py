@@ -65,6 +65,24 @@ class DesktopSettingsTests(unittest.TestCase):
         self.assertTrue(app.preferences(pref)["auto_update"])
         self.assertFalse(app.preferences(pref)["apply"])
 
+    def test_agent_only_settings_ignore_legacy_preferences(self):
+        pref = self.root / "desktop.json"
+        pref.write_text('{"start_server": true, "apply": true, "auto_update": false}')
+        self.assertEqual(app.preferences(pref), {"apply": True, "auto_update": False})
+
+    def test_closing_for_update_leaves_only_the_agent_config(self):
+        gui = app.App.__new__(app.App)
+        gui.jobs = Mock()
+        gui.root = Mock()
+        gui.receiver = Mock()
+        gui.closing = False
+        gui.installing = True
+        gui.close(updated=True)
+        gui.receiver.cancel.assert_called_once_with()
+        gui.jobs.close.assert_called_once_with()
+        gui.root.destroy.assert_called_once_with()
+        self.assertTrue(gui.destroyed)
+
     def test_status_distinguishes_alarm_from_camera_failure_and_disarmed(self):
         state = {"status": "person", "reason": "gap", "armed": True}
         self.assertIn("문틈", app.describe(state)[0])

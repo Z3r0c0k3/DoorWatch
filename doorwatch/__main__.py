@@ -9,8 +9,8 @@ from pathlib import Path
 
 from aiohttp import web
 
-from .agent import MODES, request_mode, run_agent
 from .config import DEMO_PORT, MODEL, AgentConfig, ServerConfig, initialize
+from .guard import MODES
 from .server import create_app
 
 log = logging.getLogger(__name__)
@@ -35,6 +35,7 @@ def main():
     region = commands.add_parser("region", help="로컬 창에서 문 앞의 감지 범위 선택")
     region.add_argument("--image", type=Path, help="카메라 대신 구도를 확인할 사진")
     commands.add_parser("serve", help="카메라 감지 및 허브 서버 실행")
+    commands.add_parser("healthcheck", help="HTTP 또는 HTTPS 서버 응답 확인")
     commands.add_parser("demo", help="이 PC에서 모의 경보와 실제 카메라 테스트 실행")
     mode = commands.add_parser("mode", help="PC에서 경계 모드 설정 또는 조회")
     mode.add_argument(
@@ -68,10 +69,20 @@ def main():
         pair_front(args.host)
         return
     if args.command == "mode":
+        from .agent import request_mode
+
         print(asyncio.run(request_mode(AgentConfig.load(), args.mode)))
+        return
+    if args.command == "healthcheck":
+        from .health import probe
+
+        if not asyncio.run(probe(ServerConfig.load())):
+            raise SystemExit(1)
         return
     demo = args.command == "demo"
     if args.command == "agent":
+        from .agent import run_agent
+
         if args.demo:
             space = AgentConfig.load().space if Path("agent.toml").is_file() else 1
             config = AgentConfig(f"ws://127.0.0.1:{DEMO_PORT}/ws", "", space)

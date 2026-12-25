@@ -1,3 +1,3 @@
 """The release workflow stamps this file before packaging."""
 
-VERSION = "0.2.0"
+VERSION = "0.3.0"

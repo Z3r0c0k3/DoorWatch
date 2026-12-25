@@ -1,4 +1,4 @@
-"""PyInstaller recipe for native DoorWatch desktop distributions."""
+"""Native desktop agents. RTSP, vision and biometric handling stay off the PC client."""
 
 import runpy
 import sys
@@ -34,21 +34,34 @@ def windows_version():
     )
 
 
-# Never glob the project root. Live camera credentials, certificates and the
-# separate Front worktree share this directory with the entry point.
+# The developer environment may also have the server extras installed.
+server_modules = (
+    "cv2",
+    "numpy",
+    "doorwatch.__main__",
+    "doorwatch.config",
+    "doorwatch.guard",
+    "doorwatch.layout",
+    "doorwatch.localserver",
+    "doorwatch.motion",
+    "doorwatch.pairing",
+    "doorwatch.region",
+    "doorwatch.server",
+    "doorwatch.vision",
+)
+server_prefixes = tuple(name + "." for name in server_modules)
 analysis = Analysis(
     [str(root / "desktop_entry.py")],
     pathex=[str(root)],
-    datas=[
-        (str(root / "doorwatch/hub.html"), "doorwatch"),
-        (str(assets / "doorwatch.png"), "doorwatch"),
-        (str(root / "models/person.onnx"), "models"),
-        (str(root / "models/LICENSE-NanoDet.txt"), "models"),
-    ],
+    datas=[(str(assets / "doorwatch.png"), "doorwatch")],
+    excludes=list(server_modules),
     hiddenimports=[
         "keyring.backends.Windows" if windows else "keyring.backends.macOS",
     ],
 )
+for module, *_ in analysis.pure:
+    if module in server_modules or module.startswith(server_prefixes):
+        raise RuntimeError(f"Server module collected into desktop agent: {module}")
 pyz = PYZ(analysis.pure)
 exe = EXE(
     pyz,
@@ -76,6 +89,6 @@ if not windows:
             "CFBundleDevelopmentRegion": "ko",
             "NSHighResolutionCapable": True,
             "NSAppleEventsUsageDescription": "방문 경보가 발생하면 지정한 데스크탑으로 전환합니다.",
-            "NSLocalNetworkUsageDescription": "집 안의 방문 카메라와 DoorWatch 서버에 연결합니다.",
+            "NSLocalNetworkUsageDescription": "경계 상태와 알림을 받기 위해 DoorWatch 서버에 연결합니다.",
         },
     )

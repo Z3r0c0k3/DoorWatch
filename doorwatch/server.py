@@ -3,6 +3,7 @@
 import asyncio
 import json
 import logging
+import os
 import secrets
 import threading
 import time
@@ -380,8 +381,11 @@ async def _front_service(door, runtime):
         if pairing:
             runner = web.AppRunner(front_app(door, pairing.token), access_log=None)
             await runner.setup()
+            # The certificate names the LAN address used by the Front. In a
+            # bridged container this address belongs to the host, not the service.
+            bind = os.environ.get("DOORWATCH_FRONT_BIND") or pairing.host
             await web.TCPSite(
-                runner, pairing.host, FRONT_PORT, ssl_context=pairing.tls()
+                runner, bind, FRONT_PORT, ssl_context=pairing.tls()
             ).start()
             log.info("Front 전용 HTTPS 연결 대기 · 포트 %d", FRONT_PORT)
     except (OSError, ValueError):

@@ -1,10 +1,9 @@
-"""DoorWatch desktop console. Tk owns all widgets; one asyncio loop owns the receiver."""
+"""DoorWatch desktop agent. Tk owns all widgets; one asyncio loop owns the receiver."""
 
 import asyncio
 import json
 import os
 import queue
-import subprocess
 import sys
 import tempfile
 import threading
@@ -13,7 +12,7 @@ from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
 from .agent import MODES, request_mode, run_agent
-from .config import AgentConfig
+from .agent_config import AgentConfig
 
 BACKGROUND = "#0e1722"
 PANEL = "#172635"
@@ -24,7 +23,7 @@ MINT = "#62edc8"
 GOLD = "#ffd378"
 ALERT = "#ff9191"
 FONT = "Apple SD Gothic Neo" if sys.platform == "darwin" else "맑은 고딕"
-PREFS = ("apply", "auto_update", "start_server")
+PREFS = ("apply", "auto_update")
 CHECK_INTERVAL = 4 * 60 * 60 * 1000
 
 
@@ -113,17 +112,6 @@ def describe(state):
     return title, color, f"방문 카메라  ·  {camera}", f"토스 프론트  ·  {front}"
 
 
-def open_file(path, *, edit=False):
-    if sys.platform == "win32":
-        if edit:
-            editor = Path(os.environ["SystemRoot"]) / "System32" / "notepad.exe"
-            subprocess.Popen([str(editor), str(path)])
-        else:
-            os.startfile(path)
-    else:
-        subprocess.Popen(["/usr/bin/open", *(["-t"] if edit else []), str(path)])
-
-
 class Jobs:
     """Route results back to Tk without calling Tcl from a worker thread."""
 
@@ -166,23 +154,21 @@ class Jobs:
         return asyncio.run_coroutine_threadsafe(run(), self.loop)
 
     def drain(self):
-        while not self.events.empty():
+        while not self.loop.is_closed() and not self.events.empty():
             callback, result = self.events.get_nowait()
             callback(result)
 
 
 class App:
-    def __init__(self, root, folder, version, server, updates):
+    def __init__(self, root, folder, version, updates):
         self.root = root
-        self.folder = folder
         self.agent_path = folder / "agent.toml"
         self.pref_path = folder / "desktop.json"
         self.updates = updates
-        self.server = server
         self.jobs = Jobs()
         self.config = self.receiver = self.state = self.release = None
         self.receiver_id = 0
-        self.mode_busy = self.server_busy = self.update_busy = False
+        self.mode_busy = self.update_busy = False
         self.installing = self.closing = self.destroyed = False
         self.prefs = {
             k: tk.BooleanVar(root, value=v)
@@ -191,17 +177,10 @@ class App:
         self.window(version)
         self.control_page()
         self.settings_page()
-        self.server_page()
         self.update_page(version)
         root.protocol("WM_DELETE_WINDOW", self.close)
         self.poll()
-        self.restart_flag = folder / "restart-local-server"
-        restore = self.restart_flag.is_file()
-        if restore:
-            self.restart_flag.unlink(missing_ok=True)
-        if restore or self.prefs["start_server"].get():
-            self.toggle_server()
-        elif self.agent_path.is_file():
+        if self.agent_path.is_file():
             self.load_connection()
         else:
             self.tabs.select(self.settings)
@@ -211,7 +190,7 @@ class App:
 
     def window(self, version):
         root = self.root
-        root.title("DoorWatch")
+        root.title("DoorWatch Agent")
         root.configure(bg=BACKGROUND)
         icon = Path(__file__).with_name("doorwatch.png")
         if not icon.exists():
@@ -270,12 +249,12 @@ class App:
         self.link.pack(side="right")
         self.tabs = ttk.Notebook(root)
         self.tabs.pack(fill="both", expand=True, padx=20, pady=(0, 18))
-        self.control, self.settings, self.local, self.update = [
-            tk.Frame(self.tabs, bg=PANEL, padx=22, pady=19) for _ in range(4)
+        self.control, self.settings, self.update = [
+            tk.Frame(self.tabs, bg=PANEL, padx=22, pady=19) for _ in range(3)
         ]
         for page, name in zip(
-            (self.control, self.settings, self.local, self.update),
-            ("경계 제어", "PC 연결", "로컬 서버", "업데이트"),
+            (self.control, self.settings, self.update),
+            ("경계 제어", "PC 연결", "업데이트"),
             strict=True,
         ):
             self.tabs.add(page, text=name)
@@ -448,32 +427,45 @@ class App:
 
     def settings_page(self):
         page = self.settings
-        self.line(page, "PC 수신기", TEXT, 15, True)
+        self.line(page, "DoorWatch 서버 연결", TEXT, 15, True)
         self.line(
-            page, "서버에서 만든 agent.toml을 불러오거나 직접 입력하세요.", margin=15
+            page,
+            "서버에서 발급한 agent.toml을 불러오거나 연결 정보를 입력하세요.",
+            margin=15,
         )
         self.fields = {}
         for key, name, value in (
-            ("url", "서버 주소", "ws://127.0.0.1:8765/ws"),
+            ("url", "서버 주소", ""),
             ("token", "연결 코드", ""),
-            ("space", "Mac 데스크탑", "1"),
+            ("space", "데스크탑 (1~9)", "1"),
             ("ca_file", "CA 파일 (선택)", ""),
         ):
+            self.fields[key] = var = tk.StringVar(self.root, value=value)
+            if key == "space" and sys.platform != "darwin":
+                continue
             row = self.row(page, 8)
             label = self.label(row, name, TEXT)
             label.configure(width=14)
             label.pack(side="left")
-            self.fields[key] = var = tk.StringVar(self.root, value=value)
             ttk.Entry(
-                row, textvariable=var, show="●" if key == "token" else "", width=38
+                row, textvariable=var, show="●" if key == "token" else "", width=29
             ).pack(side="left", fill="x", expand=True)
+            if key == "ca_file":
+                self.button(row, "찾기", self.choose_ca)
         self.line(
-            page, "같은 PC 밖에서는 암호화된 wss:// 연결을 권장합니다.", margin=13
+            page,
+            "주소는 wss://서버주소:8765/ws 형식으로 입력하세요. 내부망의 ws:// 주소도 지원합니다.",
+            margin=13,
         )
         row = self.row(page)
         self.button(row, "저장하고 연결", self.save_connection, primary=True)
         self.button(row, "agent.toml 불러오기", self.choose)
         self.saved = self.line(page, "")
+
+    def choose_ca(self):
+        path = filedialog.askopenfilename(parent=self.root, title="CA 인증서 파일 선택")
+        if path:
+            self.fields["ca_file"].set(path)
 
     def choose(self):
         path = filedialog.askopenfilename(
@@ -519,105 +511,6 @@ class App:
         self.saved.config(text="설정을 저장했습니다.", fg=MINT)
         self.load_connection()
         self.tabs.select(self.control)
-
-    def server_page(self):
-        page = self.local
-        self.line(page, "이 PC에서 서버 실행", TEXT, 15, True)
-        self.line(
-            page,
-            "카메라를 연결할 PC에서만 필요합니다. 기존 서버가 있다면 PC 연결 탭을 이용하세요.",
-            margin=15,
-        )
-        row = self.row(page)
-        self.toggle = self.button(row, "서버 시작", self.toggle_server, primary=True)
-        self.setup = self.button(row, "server.toml 편집", self.setup_server)
-        self.button(row, "설정 폴더", self.open_folder)
-        self.option(page, "start_server", "앱 실행 시 로컬 서버 시작")
-        self.server_status = self.line(
-            page,
-            "처음 설정할 때는 server.toml에 카메라 주소와 계정을 입력하세요.",
-            margin=17,
-        )
-        self.line(page, "토스 프론트 2 연결", TEXT, 11, True)
-        row = self.row(page)
-        self.pair = self.button(row, "연결 코드 복사", self.copy_code)
-        self.line(
-            page,
-            "프론트의 인프라 제어 → DoorWatch에 붙여 넣으세요. 처음 코드를 만든 후에는 서버를 다시 시작하세요.",
-        )
-
-    def open_folder(self):
-        try:
-            open_file(self.folder)
-        except OSError:
-            self.server_status.config(text="설정 폴더를 열 수 없습니다.", fg=ALERT)
-
-    def server_action(self, action, done):
-        if self.server_busy:
-            return
-        self.server_busy = True
-        for button in (self.toggle, self.setup, self.pair):
-            button.configure(state="disabled")
-        self.server_status.config(text="처리 중…", fg=MUTED)
-
-        def finish(value, error=False):
-            self.server_busy = False
-            for button in (self.toggle, self.setup, self.pair):
-                button.configure(state="normal")
-            self.toggle.configure(
-                text="서버 중지" if self.server.running else "서버 시작"
-            )
-            if error:
-                self.server_status.config(text=value, fg=ALERT)
-                if self.config is None and self.agent_path.is_file():
-                    self.load_connection()
-                if not self.rolled_back:
-                    self.tabs.select(self.local)
-            else:
-                done(value)
-
-        self.jobs.submit(
-            asyncio.to_thread(action), finish, lambda message: finish(message, True)
-        )
-
-    def setup_server(self):
-        def edit(path):
-            if not self.config:
-                self.load_connection()
-            try:
-                open_file(path, edit=True)
-                self.server_status.config(
-                    text="저장 후 서버를 시작하거나 다시 시작하세요.", fg=MINT
-                )
-            except OSError:
-                self.server_status.config(
-                    text="설정 폴더에서 server.toml을 열어 주세요.", fg=GOLD
-                )
-
-        self.server_action(self.server.setup, edit)
-
-    def toggle_server(self):
-        def done(_):
-            if self.server.running:
-                self.load_connection()
-            self.server_status.config(
-                text="로컬 서버 실행 중" if self.server.running else "로컬 서버 중지됨",
-                fg=MINT,
-            )
-
-        self.server_action(
-            self.server.stop if self.server.running else self.server.start, done
-        )
-
-    def copy_code(self):
-        def copy(code):
-            self.root.clipboard_clear()
-            self.root.clipboard_append(code)
-            self.server_status.config(
-                text="연결 코드를 복사했습니다. 다른 사람과 공유하지 마세요.", fg=MINT
-            )
-
-        self.server_action(self.server.pair, copy)
 
     def update_page(self, version):
         page = self.update
@@ -757,33 +650,19 @@ class App:
         if not updated and self.installing:
             self.tabs.select(self.update)
             return
-        if self.server_busy:
-            self.root.after(200, lambda: self.close(updated))
-            return
         self.closing = True
         if self.receiver:
             self.receiver.cancel()
-        if updated and self.server.running:
-            try:
-                write_private(self.restart_flag, "1")
-            except OSError:
-                pass
-        self.root.withdraw()
-
-        def exit_app(_):
-            self.jobs.close()
-            self.destroyed = True
-            self.root.destroy()
-
-        self.jobs.submit(asyncio.to_thread(self.server.stop), exit_app, exit_app)
+        self.jobs.close()
+        self.destroyed = True
+        self.root.destroy()
 
 
 def main():
     from . import updates
-    from .localserver import LocalServer
     from .paths import data_dir
     from .version import VERSION
 
     root = tk.Tk()
-    App(root, data_dir(), VERSION, LocalServer(), updates)
+    App(root, data_dir(), VERSION, updates)
     root.mainloop()

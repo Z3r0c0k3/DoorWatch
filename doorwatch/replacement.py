@@ -214,6 +214,14 @@ try {
   exit 1
 }
 Write-UpdateStatus 'Update installed.'
+$registration = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\DoorWatchAgent'
+try {
+  if ((Test-Path -LiteralPath $registration) -and
+      (Get-ItemProperty -LiteralPath $registration).InstallLocation -eq $app) {
+    $version = [Diagnostics.FileVersionInfo]::GetVersionInfo($exe).ProductVersion
+    Set-ItemProperty -LiteralPath $registration -Name DisplayVersion -Value $version
+  }
+} catch { Write-UpdateStatus 'Could not refresh Windows app metadata.' }
 Remove-Item -LiteralPath $old -Recurse -Force
 Remove-Item -LiteralPath ([IO.Path]::Combine($stage, 'ready'))
 [IO.Directory]::Delete($stage)

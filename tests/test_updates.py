@@ -10,7 +10,7 @@ from unittest.mock import Mock, patch
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from doorwatch import updates
-from scripts.release import TARGETS, sign
+from scripts.release import INSTALLER, TARGETS, sign
 
 
 class ReleaseTests(unittest.TestCase):
@@ -28,6 +28,7 @@ class ReleaseTests(unittest.TestCase):
                 self.folder / f"DoorWatch-{target}.zip", "w"
             ) as bundle:
                 bundle.writestr(file, target.encode())
+        (self.folder / INSTALLER).write_bytes(b"MZ-test")
         sign(self.folder, "0.2.19", key, pub)
         self.files = {i: p for i, p in enumerate(sorted(self.folder.iterdir()), 1)}
         self.assets = {
@@ -45,6 +46,10 @@ class ReleaseTests(unittest.TestCase):
         )
 
     def test_native_selection_and_rollback_rejection(self):
+        installer = json.loads(self.raw)["installers"]["windows-x64"]
+        self.assertEqual(installer["name"], INSTALLER)
+        self.assertEqual(installer["size"], 7)
+        self.assertEqual(len(installer["sha256"]), 64)
         for name in TARGETS:
             release = self.parse(name)
             self.assertEqual(release.version, "0.2.19")

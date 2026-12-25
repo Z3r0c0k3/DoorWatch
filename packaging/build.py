@@ -1,5 +1,6 @@
 """Build and smoke-test one native desktop distribution on its target OS."""
 
+import argparse
 import hashlib
 import json
 import os
@@ -13,6 +14,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 INVENTORY = "_internal/doorwatch-files.json"
 PRIVATE_FILES = {"server.toml", "agent.toml", "front.json", "front.pem", ".env"}
+SERVER_ASSETS = {"models", "hub.html", "license-nanodet.txt"}
+VISION_LIBRARIES = ("cv2", "numpy", "opencv", "libopencv", "libopenblas")
 
 
 def platform_name(system: str, machine: str) -> str:
@@ -30,13 +33,20 @@ def platform_name(system: str, machine: str) -> str:
 
 def check_tree(bundle: Path) -> None:
     for entry in bundle.rglob("*"):
-        if entry.name.lower() in PRIVATE_FILES | {
+        name = entry.name.lower()
+        if name in PRIVATE_FILES | {
             ".doorwatch",
             ".git",
             "toss-front",
             "front-portal",
         }:
             raise RuntimeError(f"Unexpected private file or directory: {entry.name}")
+        if (
+            name in SERVER_ASSETS
+            or name.endswith(".onnx")
+            or name.startswith(VISION_LIBRARIES)
+        ):
+            raise RuntimeError(f"Server resource collected into agent: {entry.name}")
 
 
 def windows_inventory(bundle: Path) -> dict[str, str]:
@@ -93,6 +103,11 @@ def extract_update(archive: Path, folder: Path, mac: bool) -> Path:
 
 
 def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--zip-only", action="store_true", help="Skip Windows installer generation"
+    )
+    args = parser.parse_args()
     sys.path.insert(0, str(ROOT))
     target = platform_name(sys.platform, platform.machine())
     dist = ROOT / "dist"
@@ -119,15 +134,22 @@ def main() -> None:
         )
         windows = sys.platform == "win32"
         bundle = output / ("DoorWatch" if windows else "DoorWatch.app")
+        installer = windows and not args.zip_only
+        if installer:
+            from build_installer import build_installer, prepare_uninstaller
+
+            # Include the matching uninstaller in the update inventory too.
+            prepare_uninstaller(bundle)
         check_tree(bundle)
         package = archive_windows if windows else archive_mac
         package(bundle, archive)
         executable = extract_update(archive, unpacked, not windows)
-        # Exercise the archived binary outside the checkout, with no fallback
-        # to the source tree's model or the developer's camera configuration.
+        # Run the archived agent without access to project-relative resources.
         empty = staging / "empty"
         empty.mkdir()
         subprocess.run([executable, "--self-test"], cwd=empty, check=True, timeout=75)
+        if installer:
+            build_installer(bundle, dist)
         os.replace(archive, dist / filename)
     print(f"Verified dist/{filename}")
 

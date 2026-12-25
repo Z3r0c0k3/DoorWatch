@@ -6,10 +6,17 @@ on:
     paths:
       - ".github/workflows/desktop.yml"
       - "desktop_entry.py"
-      - "doorwatch/**"
+      - "doorwatch/agent.py"
+      - "doorwatch/agent_config.py"
+      - "doorwatch/app.py"
+      - "doorwatch/desktop.py"
+      - "doorwatch/paths.py"
+      - "doorwatch/release_key.py"
+      - "doorwatch/replacement.py"
+      - "doorwatch/updates.py"
+      - "doorwatch/version.py"
       - "packaging/**"
       - "scripts/release.py"
-      - "models/**"
       - "pyproject.toml"
       - "uv.lock"
       - ".python-version"
@@ -47,18 +54,31 @@ jobs:
         with:
           version: "0.13.9"
           enable-cache: false
-      - name: Install locked dependencies
-        run: uv sync --frozen --all-extras --python "${{ steps.python.outputs.python-path }}"
-      - name: Test on native runner
-        run: uv run --no-sync python -m unittest discover
+      - name: Install desktop dependencies only
+        run: uv sync --frozen --extra desktop --extra build --python "${{ steps.python.outputs.python-path }}"
+      - name: Test the agent on the native runner
+        run: uv run --no-sync python -m unittest tests.test_agent tests.test_app tests.test_desktop tests.test_packaging tests.test_replacement tests.test_updates
+      - name: Ensure NSIS 3 is available
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          if (-not (Test-Path -LiteralPath "${env:ProgramFiles(x86)}\NSIS\makensis.exe")) {
+            choco install nsis --yes --no-progress --limit-output
+          }
       - name: Set the embedded app version
         run: uv run --no-sync python scripts/release.py stamp
       - name: Package, extract and run the frozen self-test
         run: uv run --no-sync python packaging/build.py
+      - name: Test installation, Start menu and uninstall on a clean Windows runner
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./packaging/test-installer.ps1
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: DoorWatch-${{ matrix.target }}
-          path: dist/DoorWatch-${{ matrix.target }}.zip
+          path: |
+            dist/DoorWatch-${{ matrix.target }}.zip
+            dist/DoorWatch-Setup-x64.exe
           if-no-files-found: error
           compression-level: 0
           retention-days: 7
@@ -107,5 +127,5 @@ jobs:
           fi
           gh release create "$tag" --target "$GITHUB_SHA" --latest \
             --title "DoorWatch $VERSION" --notes-file packaging/RELEASE.md \
-            dist/DoorWatch-windows-x64.zip dist/DoorWatch-macos-arm64.zip \
+            dist/DoorWatch-Setup-x64.exe dist/DoorWatch-windows-x64.zip dist/DoorWatch-macos-arm64.zip \
             dist/DoorWatch-macos-x64.zip dist/update.json dist/update.json.sig

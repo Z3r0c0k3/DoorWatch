@@ -9,7 +9,7 @@ from urllib.parse import urlsplit
 import aiohttp
 
 from . import desktop
-from .config import AgentConfig
+from .agent_config import AgentConfig
 
 log = logging.getLogger(__name__)
 MODES = {"armed": "수동 경계", "disarmed": "수동 해제", "auto": "자동"}

@@ -1,6 +1,6 @@
 [project]
 name = "doorwatch"
-version = "0.2.0"
+version = "0.3.0"
 description = "Local doorway detection, desktop switching and home display"
 requires-python = ">=3.12,<3.14"
 dependencies = ["aiohttp>=3.12,<4", "cryptography>=44,<50"]

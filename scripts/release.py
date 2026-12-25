@@ -1,4 +1,4 @@
-"""Stamp a CI build or sign its three verified archives. Never print the key."""
+"""Stamp a CI build or sign its installer and update archives. Never print the key."""
 
 import hashlib
 import json
@@ -13,6 +13,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 ROOT = Path(__file__).resolve().parent.parent
 TARGETS = ("windows-x64", "macos-arm64", "macos-x64")
+INSTALLER = "DoorWatch-Setup-x64.exe"
 
 
 def build_version():
@@ -52,11 +53,24 @@ def sign(folder: Path, version: str, key: Ed25519PrivateKey, public: bytes):
             "size": archive.stat().st_size,
             "sha256": digest,
         }
+    setup = folder / INSTALLER
+    with setup.open("rb") as file:
+        if file.read(2) != b"MZ" or not 0 < setup.stat().st_size <= 512 * 1024 * 1024:
+            raise ValueError("Missing or invalid Windows installer.")
+        file.seek(0)
+        setup_hash = hashlib.file_digest(file, "sha256").hexdigest()
     body = {
         "format": 1,
         "repository": "Z3r0c0k3/DoorWatch",
         "version": version,
         "targets": targets,
+        "installers": {
+            "windows-x64": {
+                "name": INSTALLER,
+                "size": setup.stat().st_size,
+                "sha256": setup_hash,
+            }
+        },
     }
     raw = (json.dumps(body, sort_keys=True, indent=2) + "\n").encode("ascii")
     (folder / "update.json").write_bytes(raw)
