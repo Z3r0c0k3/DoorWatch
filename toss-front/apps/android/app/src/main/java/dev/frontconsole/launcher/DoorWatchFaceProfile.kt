@@ -15,7 +15,7 @@ internal object DoorWatchFaceQuality {
     }
 
     fun sceneUsable(luma: Double) = luma in 5.0..250.0
-    fun canConfirmEmpty(luma: Double) = luma in 35.0..225.0
+    fun canConfirmEmpty(luma: Double, faces: Int) = faces == 0 && luma in 35.0..225.0
     fun usableCrop(luma: Double, contrast: Double) = luma in 12.0..240.0 && contrast >= 5.0
 
     // YuNet columns 4..9 hold the eyes and nose. Project onto the eye line so

@@ -228,13 +228,16 @@ private class FaceNetworks(context: Context) {
             }
             detector.setInputSize(frame.size())
             detector.detect(correctLight(frame, corrected, light), faces)
-            if (faces.empty()) {
-                if (!DoorWatchFaceQuality.canConfirmEmpty(light)) {
-                    return FaceRead("조명을 조절해 주세요. 확인될 때까지 현재 경계 상태를 유지해요.", unavailable = true)
+            val count = if (faces.empty()) 0 else faces.rows()
+            if (count != 1) {
+                // Someone approaching behind the owner must not start the disarm timer.
+                if (DoorWatchFaceQuality.canConfirmEmpty(light, count)) {
+                    return FaceRead("카메라 정면을 바라봐 주세요.")
                 }
-                return FaceRead("카메라 정면을 바라봐 주세요.")
+                val message = if (count > 1) "한 분만 카메라 앞에 서 주세요."
+                    else "조명을 조절해 주세요. 확인될 때까지 현재 경계 상태를 유지해요."
+                return FaceRead(message, unavailable = true)
             }
-            if (faces.rows() != 1) return FaceRead("한 분만 카메라 앞에 서 주세요.")
             val points = FloatArray(15)
             faces.get(0, 0, points)
             if (points[2] < (if (enrolling) 96f else 64f)) {

@@ -80,7 +80,7 @@ DoorWatch는 방문 카메라 영상을 집 안의 서버에서 분석한다. Wi
 
 [DoorWatch desktop 워크플로](https://github.com/Z3r0c0k3/DoorWatch/actions/workflows/desktop.yml)는 PC 앱 관련 코드가 `main`에 푸시되거나 `main`에서 수동 실행될 때마다 각 플랫폼에서 테스트와 패키징을 진행한다. 압축을 풀고 실제 실행 파일의 `--self-test`까지 통과해야 릴리스를 만든다. 버전 앞 두 자리는 `pyproject.toml`에서, 마지막 자리는 워크플로 실행 번호에서 가져온다. PR은 빌드만 수행한다.
 
-배포 작업에서만 저장소 시크릿 `DOORWATCH_RELEASE_KEY`를 사용한다. 검증 키는 `doorwatch/release_key.py`에 있다. 개인 키를 교체하면 구버전 앱이 새 서명을 확인할 수 없으므로 키 전환 절차를 별도로 준비한다. Android 변경 사항은 [Front PORTAL PR #2](https://github.com/Z3r0c0k3/front-portal/pull/2)에서 관리한다. 정식 서명 앱은 병합 후 Front PORTAL의 별도 릴리스를 확인한다.
+배포 작업에서만 저장소 시크릿 `DOORWATCH_RELEASE_KEY`를 사용한다. 검증 키는 `doorwatch/release_key.py`에 있다. 개인 키를 교체하면 구버전 앱이 새 서명을 확인할 수 없으므로 키 전환 절차를 별도로 준비한다. Android 변경 사항은 [Front PORTAL PR #2](https://github.com/Z3r0c0k3/front-portal/pull/2)에 병합됐다. 서명된 Android 앱은 [Front PORTAL 릴리스](https://github.com/Z3r0c0k3/front-portal/releases/latest)에서 받는다.
 
 PC 앱의 빌드와 업데이트 대상은 Windows x64와 Apple Silicon Mac(arm64)이다.
 
@@ -92,7 +92,7 @@ uv run --no-sync python packaging/build.py
 
 ## 소스 구성과 경계 모드
 
-이 저장소의 `doorwatch/`는 서버와 PC 수신기다. `toss-front/`에는 [Front PORTAL의 e8491c2](https://github.com/Z3r0c0k3/front-portal/commit/e8491c22c88bbaff24dc26633f0139770da27629) 전체 소스를 포함했다. 서브모듈을 추가로 내려받을 필요가 없다. 서버용 [NanoDet](https://huggingface.co/opencv/object_detection_nanodet)은 `models/person.onnx`와 [배포 라이선스](models/LICENSE-NanoDet.txt)에 포함되어 있다. Android용 두 모델은 최초 빌드 중 지정된 버전을 내려받아 SHA-256을 확인하고 APK에 넣는다.
+이 저장소의 `doorwatch/`는 서버와 PC 수신기다. `toss-front/`에는 [Front PORTAL의 2ec51a1](https://github.com/Z3r0c0k3/front-portal/commit/2ec51a11c641363becd2c12edf2862abc2c76136) 전체 소스를 포함했다. 서브모듈을 추가로 내려받을 필요가 없다. 서버용 [NanoDet](https://huggingface.co/opencv/object_detection_nanodet)은 `models/person.onnx`와 [배포 라이선스](models/LICENSE-NanoDet.txt)에 포함되어 있다. Android용 두 모델은 최초 빌드 중 지정된 버전을 내려받아 SHA-256을 확인하고 APK에 넣는다.
 
 PC의 **경계 제어**, 웹 허브, 프론트 2의 **모든 기기의 경계 모드**에서 선택한 모드는 같은 서버에 연결된 모든 기기에 적용된다. 프론트 2에서는 얼굴 관리 잠금 상태에서도 모드를 바꿀 수 있으므로 기기 접근을 제한한다. 8766 데모에서는 실사용 모드를 바꿀 수 없다.
 
@@ -100,7 +100,7 @@ PC의 **경계 제어**, 웹 허브, 프론트 2의 **모든 기기의 경계 �
 | --- | --- |
 | 경계 | 토스 프론트의 얼굴 인식과 관계없이 방문 경보를 보낸다. 처음 설치했을 때의 기본값이다. |
 | 해제 | 활성 경보를 끝내고 화면 전환과 방문 알림을 중지한다. 문짝 추적과 연결 이상 표시는 계속된다. |
-| 얼굴 자동 | 등록한 얼굴 한 명이 연속 확인되면 경계를 켜고, 5초 동안 계속 미인식되면 해제한다. 프론트 미연결, 미등록, 카메라 오류, 권한 거부, 밝기 부족으로 판정이 보류된 상태라면 기존 경계 상태를 유지한다. |
+| 얼굴 자동 | 등록한 얼굴 한 명이 연속 확인되면 경계를 켜고, 5초 동안 계속 미인식되면 해제한다. 프론트가 연결되지 않았거나 얼굴이 미등록이면 기존 경계 상태를 유지한다. 카메라 오류, 권한 거부, 여러 얼굴 감지, 밝기 부족으로 판정이 보류된 동안에도 경계 상태는 바뀌지 않는다. |
 
 수동 선택은 다시 **얼굴 자동**을 고를 때까지 유지한다. 선택한 모드만 `.doorwatch/mode`에 저장한다. 자동 모드로 서버를 재시작하면 새 판정이 들어올 때까지 경계를 켜 둔다. 자동 모드로 직접 전환할 때는 첫 판정까지 직전 경계 상태를 유지한다. 터미널에서는 해당 서버와 연결된 `agent.toml`이 있는 폴더에서 아래 명령으로 제어한다.
 

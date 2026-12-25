@@ -59,9 +59,9 @@ class DoorWatchFaceProfileTest {
         assertNull(quality.toneCurve(120.0))
         assertNull(quality.toneCurve(0.0))
         assertFalse(quality.sceneUsable(0.0))
-        assertFalse(quality.canConfirmEmpty(24.0))
-        assertFalse(quality.canConfirmEmpty(240.0))
-        assertTrue(quality.canConfirmEmpty(100.0))
+        assertFalse(quality.canConfirmEmpty(24.0, 0))
+        assertFalse(quality.canConfirmEmpty(240.0, 0))
+        assertTrue(quality.canConfirmEmpty(100.0, 0))
         assertFalse(quality.usableCrop(30.0, 1.0))
         assertFalse(quality.usableCrop(8.0, 7.0))
         assertTrue(quality.usableCrop(30.0, 12.0))
@@ -70,5 +70,11 @@ class DoorWatchFaceProfileTest {
         assertEquals(255, curve.last())
         assertTrue(curve[30] > 30)
         assertTrue(curve.zipWithNext().all { (x, y) -> x <= y })
+    }
+
+    @Test fun anotherPersonBehindTheOwnerCannotTriggerAnAbsence() {
+        for (count in 1..3) {
+            assertFalse(DoorWatchFaceQuality.canConfirmEmpty(100.0, count))
+        }
     }
 }
